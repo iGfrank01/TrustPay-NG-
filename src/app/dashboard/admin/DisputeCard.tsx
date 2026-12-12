@@ -65,7 +65,7 @@ export function DisputeCard({
   }
 
   return (
-    <div className="rounded-xl bg-white p-5 shadow-sm ring-1 ring-slate-900/5">
+    <div className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-900/5">
       <div className="flex items-start justify-between">
         <div>
           <p className="text-sm font-semibold text-slate-900">{title}</p>

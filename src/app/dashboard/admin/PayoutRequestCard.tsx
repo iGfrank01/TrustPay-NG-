@@ -45,7 +45,7 @@ export function PayoutRequestCard({
   }
 
   return (
-    <div className="flex items-center justify-between rounded-xl bg-white p-5 shadow-sm ring-1 ring-slate-900/5">
+    <div className="flex items-center justify-between rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-900/5">
       <div>
         <p className="text-sm font-semibold text-slate-900">
           {formatNaira(amount)} to {sellerName}

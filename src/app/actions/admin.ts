@@ -419,6 +419,72 @@ export async function setCustomFeeAction(
   return { success: true };
 }
 
+const adjustWalletSchema = z.object({
+  userId: z.string().min(1),
+  direction: z.enum(["CREDIT", "DEBIT"]),
+  amount: z.coerce.number().positive("Enter a positive Naira amount"),
+  reason: z.string().min(3, "Add a short reason for this adjustment"),
+});
+
+/** Manual Naira credit/debit to a user's wallet — distinct from setCustomFeeAction's
+ *  percentage-based fee override, so the two are never confused in the UI. */
+export async function adjustWalletAction(
+  _prevState: UserActionState,
+  formData: FormData
+): Promise<UserActionState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+
+  const parsed = adjustWalletSchema.safeParse({
+    userId: formData.get("userId"),
+    direction: formData.get("direction"),
+    amount: formData.get("amount"),
+    reason: formData.get("reason"),
+  });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+  const { userId, direction, amount, reason } = parsed.data;
+
+  const target = await prisma.user.findUnique({ where: { id: userId } });
+  if (!target) return { error: "User not found" };
+
+  if (direction === "DEBIT" && target.walletBalance.lessThan(amount)) {
+    return { error: "Debit amount exceeds the user's wallet balance" };
+  }
+
+  await prisma.$transaction(async (tx) => {
+    const updated = await tx.user.update({
+      where: { id: userId },
+      data: {
+        walletBalance:
+          direction === "CREDIT" ? { increment: amount } : { decrement: amount },
+      },
+    });
+    await tx.ledgerEntry.create({
+      data: {
+        userId,
+        type: direction,
+        amount,
+        balanceAfter: updated.walletBalance,
+        description: `Admin ${direction === "CREDIT" ? "credit" : "debit"}: ${reason}`,
+      },
+    });
+    await logAdminAction(tx, {
+      adminId: admin.id,
+      action: direction === "CREDIT" ? "CREDIT_WALLET" : "DEBIT_WALLET",
+      targetType: "User",
+      targetId: userId,
+      previousValue: { walletBalance: target.walletBalance.toString() },
+      newValue: { walletBalance: updated.walletBalance.toString() },
+      notes: reason,
+    });
+  });
+
+  revalidatePath("/dashboard/admin");
+  return { success: true };
+}
+
 const suspendSchema = z.object({
   userId: z.string().min(1),
   reason: z.string().optional(),

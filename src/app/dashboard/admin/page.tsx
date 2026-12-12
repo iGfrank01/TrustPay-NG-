@@ -205,21 +205,28 @@ export default async function AdminDashboardPage() {
   }));
 
   return (
-    <div className="mx-auto w-full max-w-6xl px-4 py-10">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold text-slate-900">
-            Founder &amp; Admin Command Center
-          </h1>
-          <p className="text-sm text-slate-500">{admin.email}</p>
+    <div className="min-h-screen bg-slate-50">
+      <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/90 backdrop-blur">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="flex items-center gap-2.5">
+            {/* eslint-disable-next-line @next/next/no-img-element -- static vector logo, next/image's optimizer rejects SVG */}
+            <img src="/logo.svg" alt={config.platformName} className="h-7 w-auto" />
+            <span className="hidden rounded-full bg-slate-900 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-white sm:inline-block">
+              Admin Command
+            </span>
+          </div>
+          <div className="flex items-center gap-3">
+            <span className="hidden text-sm text-slate-500 sm:inline">{admin.email}</span>
+            <form action={adminLogoutAction}>
+              <button className="rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-200">
+                Sign out
+              </button>
+            </form>
+          </div>
         </div>
-        <form action={adminLogoutAction}>
-          <button className="text-sm text-slate-500 underline hover:text-slate-700">
-            Sign out
-          </button>
-        </form>
-      </div>
+      </header>
 
+      <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
       <AdminTabs
         kpis={{
           gmv,
@@ -253,6 +260,7 @@ export default async function AdminDashboardPage() {
         }}
         auditLogs={auditLogsSerialized}
       />
+      </div>
     </div>
   );
 }
