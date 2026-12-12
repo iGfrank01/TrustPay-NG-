@@ -1,0 +1,214 @@
+import crypto from "crypto";
+
+const PAYSTACK_BASE_URL = "https://api.paystack.co";
+
+function getSecretKey(): string {
+  const key = process.env.PAYSTACK_SECRET_KEY;
+  if (!key) throw new Error("PAYSTACK_SECRET_KEY is not set");
+  return key;
+}
+
+async function paystackRequest<T>(
+  path: string,
+  init?: RequestInit
+): Promise<T> {
+  const res = await fetch(`${PAYSTACK_BASE_URL}${path}`, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${getSecretKey()}`,
+      "Content-Type": "application/json",
+      ...init?.headers,
+    },
+  });
+
+  const body = await res.json();
+
+  if (!res.ok || body.status === false) {
+    throw new Error(body.message ?? `Paystack request failed: ${res.status}`);
+  }
+
+  return body.data as T;
+}
+
+/**
+ * Verifies that a webhook request genuinely came from Paystack.
+ * Paystack signs the raw request body with the secret key using HMAC SHA512
+ * and sends it in the `x-paystack-signature` header. Must be checked against
+ * the *raw* request body — not a re-serialized JSON object — before trusting
+ * the payload, since re-serialization can change byte-for-byte content.
+ */
+export function verifyPaystackSignature(
+  rawBody: string,
+  signature: string | null
+): boolean {
+  if (!signature) return false;
+
+  const expected = crypto
+    .createHmac("sha512", getSecretKey())
+    .update(rawBody)
+    .digest("hex");
+
+  return crypto.timingSafeEqual(
+    Buffer.from(expected, "hex"),
+    Buffer.from(signature, "hex")
+  );
+}
+
+export interface InitializeTransactionParams {
+  email: string;
+  amountKobo: number;
+  reference: string;
+  callbackUrl?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface InitializeTransactionResult {
+  authorization_url: string;
+  access_code: string;
+  reference: string;
+}
+
+/** Initializes a Paystack transaction (checkout) for a buyer funding an escrow. */
+export function initializeTransaction(
+  params: InitializeTransactionParams
+): Promise<InitializeTransactionResult> {
+  return paystackRequest<InitializeTransactionResult>(
+    "/transaction/initialize",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        email: params.email,
+        amount: params.amountKobo,
+        reference: params.reference,
+        callback_url: params.callbackUrl,
+        metadata: params.metadata,
+      }),
+    }
+  );
+}
+
+export interface VerifyTransactionResult {
+  status: "success" | "failed" | "abandoned";
+  reference: string;
+  amount: number; // kobo
+  currency: string;
+  paid_at: string | null;
+  customer: { email: string };
+}
+
+/** Independently confirms a transaction's status with Paystack — used alongside
+ *  (never instead of) webhook signature verification, since webhooks can be replayed
+ *  or spoofed if the signature check is skipped. */
+export function verifyTransaction(
+  reference: string
+): Promise<VerifyTransactionResult> {
+  return paystackRequest<VerifyTransactionResult>(
+    `/transaction/verify/${encodeURIComponent(reference)}`
+  );
+}
+
+export interface CreateTransferRecipientParams {
+  name: string;
+  accountNumber: string;
+  bankCode: string;
+}
+
+export interface TransferRecipientResult {
+  recipient_code: string;
+  active: boolean;
+}
+
+/** Creates (or re-creates) a Paystack transfer recipient for seller payouts. */
+export function createTransferRecipient(
+  params: CreateTransferRecipientParams
+): Promise<TransferRecipientResult> {
+  return paystackRequest<TransferRecipientResult>("/transferrecipient", {
+    method: "POST",
+    body: JSON.stringify({
+      type: "nuban",
+      name: params.name,
+      account_number: params.accountNumber,
+      bank_code: params.bankCode,
+      currency: "NGN",
+    }),
+  });
+}
+
+export interface InitiateTransferParams {
+  amountKobo: number;
+  recipientCode: string;
+  reference: string;
+  reason?: string;
+}
+
+export interface TransferResult {
+  transfer_code: string;
+  reference: string;
+  status: string;
+}
+
+/** Pays out from the platform's Paystack balance to a seller's bank account. */
+export function initiateTransfer(
+  params: InitiateTransferParams
+): Promise<TransferResult> {
+  return paystackRequest<TransferResult>("/transfer", {
+    method: "POST",
+    body: JSON.stringify({
+      source: "balance",
+      amount: params.amountKobo,
+      recipient: params.recipientCode,
+      reference: params.reference,
+      reason: params.reason,
+    }),
+  });
+}
+
+export interface ResolveAccountResult {
+  account_number: string;
+  account_name: string;
+}
+
+/** Resolves a bank account number to an account name, for KYC / payout setup. */
+export function resolveAccountNumber(
+  accountNumber: string,
+  bankCode: string
+): Promise<ResolveAccountResult> {
+  return paystackRequest<ResolveAccountResult>(
+    `/bank/resolve?account_number=${encodeURIComponent(
+      accountNumber
+    )}&bank_code=${encodeURIComponent(bankCode)}`
+  );
+}
+
+export interface BankListItem {
+  name: string;
+  code: string;
+}
+
+/** Lists Nigerian banks for the seller's bank-details form. */
+export async function listBanks(): Promise<BankListItem[]> {
+  return paystackRequest<BankListItem[]>("/bank?country=nigeria&currency=NGN");
+}
+
+export interface RefundResult {
+  status: string;
+  amount: number; // kobo
+}
+
+/**
+ * Refunds a buyer's original charge (Flow E dispute resolution). Pass
+ * amountKobo for a partial refund (e.g. item price only, PoD protection);
+ * omit it for a full refund of the original charge.
+ */
+export function refundTransaction(
+  transactionReference: string,
+  amountKobo?: number
+): Promise<RefundResult> {
+  return paystackRequest<RefundResult>("/refund", {
+    method: "POST",
+    body: JSON.stringify({
+      transaction: transactionReference,
+      ...(amountKobo !== undefined ? { amount: amountKobo } : {}),
+    }),
+  });
+}

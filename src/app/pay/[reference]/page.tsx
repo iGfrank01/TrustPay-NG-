@@ -1,0 +1,100 @@
+import { notFound } from "next/navigation";
+import Link from "next/link";
+import { prisma } from "@/lib/prisma";
+import { formatNaira } from "@/lib/money";
+import { StatusBadge } from "@/components/StatusBadge";
+import { CheckoutForm } from "./CheckoutForm";
+import { Tracker } from "./Tracker";
+
+export default async function PayPage({
+  params,
+}: {
+  params: Promise<{ reference: string }>;
+}) {
+  const { reference } = await params;
+
+  const transaction = await prisma.escrowTransaction.findUnique({
+    where: { reference },
+    include: { seller: true },
+  });
+
+  if (!transaction) notFound();
+
+  const totalDue = transaction.itemAmount.add(transaction.deliveryFee);
+
+  return (
+    <div className="mx-auto w-full max-w-md px-4 py-10">
+      <Link href="/" className="mb-6 inline-block">
+        {/* eslint-disable-next-line @next/next/no-img-element -- static vector logo, next/image's optimizer rejects SVG */}
+        <img src="/logo.svg" alt="TrustPay NG" width={140} height={36} />
+      </Link>
+
+      <div className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-900/5">
+        <div className="flex items-start justify-between">
+          <div>
+            <p className="text-xs font-medium uppercase tracking-wide text-emerald-700">
+              Escrow Protected
+            </p>
+            <h1 className="mt-1 text-lg font-semibold text-slate-900">
+              {transaction.title}
+            </h1>
+            <p className="text-sm text-slate-500">
+              Sold by{" "}
+              {transaction.seller.businessName || transaction.seller.fullName}
+            </p>
+          </div>
+          <StatusBadge status={transaction.status} />
+        </div>
+
+        <p className="mt-3 text-sm text-slate-600">
+          {transaction.description}
+        </p>
+
+        <dl className="mt-4 space-y-1 border-t border-slate-100 pt-4 text-sm">
+          <div className="flex justify-between">
+            <dt className="text-slate-500">Item price</dt>
+            <dd className="text-slate-900">
+              {formatNaira(transaction.itemAmount)}
+            </dd>
+          </div>
+          <div className="flex justify-between">
+            <dt className="text-slate-500">Delivery fee</dt>
+            <dd className="text-slate-900">
+              {formatNaira(transaction.deliveryFee)}
+            </dd>
+          </div>
+          <div className="flex justify-between font-semibold text-slate-900">
+            <dt>You pay</dt>
+            <dd>{formatNaira(transaction.totalPaid)}</dd>
+          </div>
+          {!transaction.totalPaid.equals(totalDue) && (
+            <p className="text-xs text-slate-400">
+              Includes a share of the escrow protection fee.
+            </p>
+          )}
+        </dl>
+
+        <p className="mt-4 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">
+          Your money is held securely until you confirm the item arrived as
+          described, or 24 hours after delivery — whichever comes first.
+        </p>
+      </div>
+
+      <div className="mt-6 rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-900/5">
+        {transaction.status === "PENDING_PAYMENT" ? (
+          <CheckoutForm
+            reference={transaction.reference}
+            showDevSimulate={process.env.NODE_ENV === "development"}
+          />
+        ) : (
+          <Tracker
+            reference={transaction.reference}
+            status={transaction.status}
+            deliveryOtp={transaction.deliveryOtp}
+            autoReleaseAt={transaction.autoReleaseAt?.toISOString() ?? null}
+          />
+        )}
+      </div>
+    </div>
+  );
+}

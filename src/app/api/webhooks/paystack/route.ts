@@ -1,0 +1,123 @@
+import { NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
+import { verifyPaystackSignature } from "@/lib/paystack";
+import { markFunded } from "@/lib/flows";
+import { sendDeliveryOtpToBuyer, alertSellerOrderFunded } from "@/lib/notify";
+
+interface PaystackChargeSuccessData {
+  id: number;
+  reference: string;
+  amount: number; // kobo
+  status: string;
+}
+
+interface PaystackWebhookPayload {
+  event: string;
+  data: PaystackChargeSuccessData;
+}
+
+const PRISMA_UNIQUE_CONSTRAINT_ERROR = "P2002";
+
+export async function POST(req: Request) {
+  // Signature must be checked against the raw body bytes, so read as text
+  // before any JSON parsing (Security & Financial Rule #1).
+  const rawBody = await req.text();
+  const signature = req.headers.get("x-paystack-signature");
+
+  if (!verifyPaystackSignature(rawBody, signature)) {
+    return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
+  }
+
+  const payload = JSON.parse(rawBody) as PaystackWebhookPayload;
+  const eventId = `${payload.event}:${payload.data.id}`;
+
+  try {
+    await processEvent(eventId, payload);
+  } catch (err) {
+    if (
+      err instanceof Prisma.PrismaClientKnownRequestError &&
+      err.code === PRISMA_UNIQUE_CONSTRAINT_ERROR
+    ) {
+      // Same event delivered twice concurrently — already handled by the
+      // other request (Security & Financial Rule #2: webhooks are idempotent).
+      return NextResponse.json({ received: true });
+    }
+    console.error("[paystack webhook] processing failed", err);
+    return NextResponse.json({ error: "Processing failed" }, { status: 500 });
+  }
+
+  return NextResponse.json({ received: true });
+}
+
+async function processEvent(
+  eventId: string,
+  payload: PaystackWebhookPayload
+) {
+  const alreadyProcessed = await prisma.webhookEvent.findUnique({
+    where: { eventId },
+  });
+  if (alreadyProcessed) return;
+
+  if (payload.event !== "charge.success") {
+    // Record and acknowledge events we don't act on, so Paystack stops retrying.
+    await prisma.webhookEvent.create({
+      data: {
+        eventId,
+        eventType: payload.event,
+        payload: payload as unknown as Prisma.InputJsonValue,
+      },
+    });
+    return;
+  }
+
+  const { reference, amount } = payload.data;
+
+  const transaction = await prisma.escrowTransaction.findUnique({
+    where: { reference },
+  });
+
+  if (!transaction) {
+    throw new Error(`Escrow transaction not found for reference ${reference}`);
+  }
+
+  if (transaction.status !== "PENDING_PAYMENT") {
+    // Already funded (or moved past it) — nothing to do, just record the event.
+    await prisma.webhookEvent.create({
+      data: {
+        eventId,
+        eventType: payload.event,
+        payload: payload as unknown as Prisma.InputJsonValue,
+      },
+    });
+    return;
+  }
+
+  const expectedKobo = transaction.totalPaid.mul(100).round().toNumber();
+  if (amount < expectedKobo) {
+    throw new Error(
+      `Underpayment for ${reference}: got ${amount} kobo, expected ${expectedKobo}`
+    );
+  }
+
+  const funded = await prisma.$transaction(async (tx) => {
+    await tx.webhookEvent.create({
+      data: {
+        eventId,
+        eventType: payload.event,
+        payload: payload as unknown as Prisma.InputJsonValue,
+      },
+    });
+    return markFunded(tx, transaction);
+  });
+
+  // buyerPhone/deliveryOtp are always set by the time a transaction is
+  // FUNDED: Flow B's checkout form saves buyerPhone before payment is
+  // initialized, and markFunded() always generates deliveryOtp.
+  await sendDeliveryOtpToBuyer(
+    funded.buyerPhone!,
+    funded.deliveryOtp!,
+    reference
+  );
+  await alertSellerOrderFunded(funded.sellerId, reference);
+}

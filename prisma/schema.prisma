@@ -1,0 +1,145 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL") // pooled connection (Supavisor, port 6543) — app runtime
+  directUrl = env("DIRECT_URL") // direct connection (port 5432) — migrations only
+}
+
+enum Role {
+  BUYER
+  SELLER
+  ADMIN
+}
+
+enum KYCStatus {
+  UNVERIFIED
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum FeePayer {
+  SELLER
+  BUYER
+  SPLIT
+}
+
+enum EscrowStatus {
+  PENDING_PAYMENT // Link created, awaiting buyer deposit
+  FUNDED // Paystack payment confirmed, seller told to ship
+  DISPATCHED // Seller uploaded dispatch proof, marked shipped
+  DELIVERED_PENDING // Rider entered OTP; 24hr inspection timer started
+  COMPLETED // Buyer confirmed OR timer expired; funds to seller wallet
+  DISPUTED // Buyer raised issue in window; funds frozen
+  REFUNDED // Dispute resolved for buyer
+  CANCELLED // Cancelled before dispatch
+}
+
+model User {
+  id                    String    @id @default(cuid())
+  email                 String    @unique
+  phone                 String    @unique
+  passwordHash          String
+  fullName              String
+  businessName          String?
+  role                  Role      @default(BUYER)
+  kycStatus             KYCStatus @default(UNVERIFIED)
+  bvnOrNinHash          String?
+  bankCode              String?
+  accountNumber         String?
+  accountName           String?
+  paystackRecipientCode String?
+  walletBalance         Decimal   @default(0.00) @db.Decimal(12, 2)
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  sales     EscrowTransaction[] @relation("SellerTransactions")
+  purchases EscrowTransaction[] @relation("BuyerTransactions")
+
+  @@map("users")
+}
+
+model EscrowTransaction {
+  id               String       @id @default(cuid())
+  reference        String       @unique // e.g. TRX-89234-NG
+  title            String
+  description      String
+  itemAmount       Decimal      @db.Decimal(12, 2)
+  deliveryFee      Decimal      @db.Decimal(12, 2)
+  escrowFee        Decimal      @db.Decimal(12, 2) // platform revenue, 1.5% to 2.5%
+  feePayer         FeePayer     @default(BUYER) // who the escrow fee is charged to
+  totalPaid        Decimal      @db.Decimal(12, 2)
+  status           EscrowStatus @default(PENDING_PAYMENT)
+  deliveryOtp      String? // 4-digit, set on funding; buyer only — never expose to seller
+  dispatchProofUrl String?
+  buyerName        String? // filled at Flow B (checkout), unset while still a bare link
+  deliveryAddress  String?
+  buyerPhone       String?
+
+  sellerId String
+  seller   User   @relation("SellerTransactions", fields: [sellerId], references: [id])
+
+  buyerId String?
+  buyer   User?   @relation("BuyerTransactions", fields: [buyerId], references: [id])
+
+  fundedAt      DateTime?
+  dispatchedAt  DateTime?
+  deliveredAt   DateTime?
+  autoReleaseAt DateTime? // deliveredAt + 24h
+  completedAt   DateTime?
+
+  dispute Dispute?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("escrow_transactions")
+  @@index([sellerId])
+  @@index([buyerId])
+  @@index([status])
+}
+
+model Dispute {
+  id            String            @id @default(cuid())
+  transactionId String            @unique
+  transaction   EscrowTransaction @relation(fields: [transactionId], references: [id])
+  reason        String
+  description   String
+  evidenceUrls  String[]
+  status        String            @default("OPEN") // OPEN, RESOLVED_BUYER, RESOLVED_SELLER (PoD: delivery fee only), RESOLVED_SELLER_FULL (full payout)
+  adminNotes    String?
+  createdAt     DateTime          @default(now())
+
+  @@map("disputes")
+}
+
+// Immutable ledger of every wallet-balance change, for audit and reconciliation.
+model LedgerEntry {
+  id            String   @id @default(cuid())
+  userId        String
+  transactionId String? // related EscrowTransaction.id, if any
+  type          String // CREDIT or DEBIT
+  amount        Decimal  @db.Decimal(12, 2)
+  balanceAfter  Decimal  @db.Decimal(12, 2)
+  description   String
+  createdAt     DateTime @default(now())
+
+  @@map("ledger_entries")
+  @@index([userId])
+  @@index([transactionId])
+}
+
+// Idempotency log for Paystack webhook events, keyed by Paystack's event id.
+model WebhookEvent {
+  id          String   @id @default(cuid())
+  provider    String   @default("paystack")
+  eventId     String   @unique
+  eventType   String
+  payload     Json
+  processedAt DateTime @default(now())
+
+  @@map("webhook_events")
+}

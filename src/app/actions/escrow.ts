@@ -1,0 +1,477 @@
+"use server";
+
+import { z } from "zod";
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import { Prisma } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
+import { getCurrentSeller } from "@/lib/session";
+import { calculateFees } from "@/lib/escrow";
+import { generateReference } from "@/lib/reference";
+import { nairaToKobo } from "@/lib/money";
+import { saveDispatchProof, saveDisputeEvidence } from "@/lib/upload";
+import {
+  markFunded,
+  markDispatched,
+  verifyDelivery,
+  releaseFunds,
+  raiseDispute,
+} from "@/lib/flows";
+import { sendDeliveryOtpToBuyer, alertSellerOrderFunded } from "@/lib/notify";
+import {
+  initializeTransaction,
+  resolveAccountNumber,
+  createTransferRecipient,
+  initiateTransfer,
+} from "@/lib/paystack";
+
+const MAX_REFERENCE_RETRIES = 5;
+
+// ---------------------------------------------------------------------------
+// Flow A: Create Escrow Link (seller)
+// ---------------------------------------------------------------------------
+
+const createLinkSchema = z.object({
+  title: z.string().min(3, "Title is too short"),
+  description: z.string().min(3, "Describe the item's condition/specs"),
+  itemAmount: z.coerce.number().positive("Enter a valid price"),
+  deliveryFee: z.coerce.number().min(0, "Enter a valid delivery fee"),
+  feePayer: z.enum(["SELLER", "BUYER", "SPLIT"]),
+});
+
+export interface CreateLinkState {
+  error?: string;
+  reference?: string;
+}
+
+export async function createEscrowLinkAction(
+  _prevState: CreateLinkState,
+  formData: FormData
+): Promise<CreateLinkState> {
+  const seller = await getCurrentSeller();
+  if (!seller) return { error: "Please sign in as a seller" };
+
+  const parsed = createLinkSchema.safeParse({
+    title: formData.get("title"),
+    description: formData.get("description"),
+    itemAmount: formData.get("itemAmount"),
+    deliveryFee: formData.get("deliveryFee"),
+    feePayer: formData.get("feePayer"),
+  });
+
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+
+  const { title, description, itemAmount, deliveryFee, feePayer } = parsed.data;
+  const fees = calculateFees(itemAmount, deliveryFee, feePayer);
+
+  for (let attempt = 0; attempt < MAX_REFERENCE_RETRIES; attempt++) {
+    try {
+      const transaction = await prisma.escrowTransaction.create({
+        data: {
+          reference: generateReference(),
+          title,
+          description,
+          itemAmount,
+          deliveryFee,
+          escrowFee: fees.escrowFee,
+          feePayer,
+          totalPaid: fees.totalPaid,
+          sellerId: seller.id,
+        },
+      });
+      revalidatePath("/dashboard/seller");
+      return { reference: transaction.reference };
+    } catch (err) {
+      const isReferenceCollision =
+        err instanceof Prisma.PrismaClientKnownRequestError &&
+        err.code === "P2002";
+      if (!isReferenceCollision) throw err;
+      // extremely unlikely with a 5-digit space, but retry rather than fail the seller's request
+    }
+  }
+
+  return { error: "Could not generate a unique link, please try again" };
+}
+
+// ---------------------------------------------------------------------------
+// Flow B: Fund Escrow (buyer) — checkout form + Paystack initialization
+// ---------------------------------------------------------------------------
+
+const checkoutSchema = z.object({
+  reference: z.string(),
+  buyerName: z.string().min(2, "Enter your name"),
+  buyerPhone: z
+    .string()
+    .regex(/^(\+234|0)[789][01]\d{8}$/, "Enter a valid Nigerian phone number"),
+  deliveryAddress: z.string().min(5, "Enter your delivery address"),
+});
+
+export interface CheckoutState {
+  error?: string;
+}
+
+async function saveBuyerDetails(formData: FormData) {
+  const parsed = checkoutSchema.safeParse({
+    reference: formData.get("reference"),
+    buyerName: formData.get("buyerName"),
+    buyerPhone: formData.get("buyerPhone"),
+    deliveryAddress: formData.get("deliveryAddress"),
+  });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+
+  const { reference, buyerName, buyerPhone, deliveryAddress } = parsed.data;
+
+  const transaction = await prisma.escrowTransaction.findUnique({
+    where: { reference },
+  });
+  if (!transaction) return { error: "Order not found" };
+  if (transaction.status !== "PENDING_PAYMENT") {
+    return { error: "This order has already been paid for" };
+  }
+
+  const updated = await prisma.escrowTransaction.update({
+    where: { reference },
+    data: { buyerName, buyerPhone, deliveryAddress },
+  });
+
+  return { transaction: updated };
+}
+
+export async function initializeEscrowPaymentAction(
+  _prevState: CheckoutState,
+  formData: FormData
+): Promise<CheckoutState> {
+  const result = await saveBuyerDetails(formData);
+  if ("error" in result) return result;
+
+  const { transaction } = result;
+
+  // Paystack requires an email; Flow B deliberately only collects phone, so
+  // synthesize one from the phone number purely as a Paystack-side key.
+  const syntheticEmail = `${transaction.buyerPhone}@buyer.trustpay.ng`;
+
+  let authorizationUrl: string;
+  try {
+    const init = await initializeTransaction({
+      email: syntheticEmail,
+      amountKobo: nairaToKobo(transaction.totalPaid),
+      reference: transaction.reference,
+      callbackUrl: `${process.env.NEXT_PUBLIC_APP_URL}/pay/${transaction.reference}`,
+      metadata: { reference: transaction.reference },
+    });
+    authorizationUrl = init.authorization_url;
+  } catch (err) {
+    console.error("[initializeEscrowPaymentAction] Paystack error", err);
+    return { error: "Could not start payment. Please try again shortly." };
+  }
+
+  redirect(authorizationUrl);
+}
+
+/** Dev-only: bypasses Paystack entirely and applies the same effect the
+ *  webhook would on `charge.success`, so the full escrow flow is testable
+ *  without live Paystack keys. */
+export async function devSimulatePaymentAction(
+  _prevState: CheckoutState,
+  formData: FormData
+): Promise<CheckoutState> {
+  if (process.env.NODE_ENV !== "development") {
+    return { error: "Not available" };
+  }
+
+  const result = await saveBuyerDetails(formData);
+  if ("error" in result) return result;
+
+  const { transaction } = result;
+  const funded = await prisma.$transaction((tx) => markFunded(tx, transaction));
+
+  await sendDeliveryOtpToBuyer(
+    funded.buyerPhone!,
+    funded.deliveryOtp!,
+    funded.reference
+  );
+  await alertSellerOrderFunded(funded.sellerId, funded.reference);
+
+  revalidatePath(`/pay/${transaction.reference}`);
+  redirect(`/pay/${transaction.reference}`);
+}
+
+// ---------------------------------------------------------------------------
+// Flow C: Dispatch & Delivery
+// ---------------------------------------------------------------------------
+
+export interface DispatchState {
+  error?: string;
+}
+
+export async function markDispatchedAction(
+  _prevState: DispatchState,
+  formData: FormData
+): Promise<DispatchState> {
+  const seller = await getCurrentSeller();
+  if (!seller) return { error: "Please sign in as a seller" };
+
+  const reference = formData.get("reference");
+  const file = formData.get("proof");
+
+  if (typeof reference !== "string") return { error: "Missing order reference" };
+  if (!(file instanceof File) || file.size === 0) {
+    return { error: "Attach a photo or video of the packaged item" };
+  }
+
+  const transaction = await prisma.escrowTransaction.findUnique({
+    where: { reference },
+  });
+  if (!transaction) return { error: "Order not found" };
+  if (transaction.sellerId !== seller.id) return { error: "Not your order" };
+  if (transaction.status !== "FUNDED") {
+    return { error: `Cannot dispatch an order with status ${transaction.status}` };
+  }
+
+  let dispatchProofUrl: string;
+  try {
+    dispatchProofUrl = await saveDispatchProof(file, reference);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Upload failed" };
+  }
+
+  await prisma.$transaction((tx) =>
+    markDispatched(tx, transaction, dispatchProofUrl)
+  );
+
+  revalidatePath("/dashboard/seller");
+  return {};
+}
+
+export interface VerifyOtpState {
+  error?: string;
+  success?: boolean;
+}
+
+/** Flow C (handover): rider or seller enters the buyer's delivery code. */
+export async function verifyDeliveryOtpAction(
+  _prevState: VerifyOtpState,
+  formData: FormData
+): Promise<VerifyOtpState> {
+  const reference = formData.get("reference");
+  const otp = formData.get("otp");
+
+  if (typeof reference !== "string" || typeof otp !== "string") {
+    return { error: "Invalid submission" };
+  }
+
+  const transaction = await prisma.escrowTransaction.findUnique({
+    where: { reference },
+  });
+  if (!transaction) return { error: "Order not found" };
+
+  try {
+    await prisma.$transaction((tx) => verifyDelivery(tx, transaction, otp));
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Verification failed" };
+  }
+
+  revalidatePath(`/pay/${reference}`);
+  return { success: true };
+}
+
+// ---------------------------------------------------------------------------
+// Flow D: Release & Payout
+// ---------------------------------------------------------------------------
+
+export interface ReleaseState {
+  error?: string;
+}
+
+/** Buyer confirms the item before the 24h timer expires. */
+export async function confirmAndReleaseAction(
+  _prevState: ReleaseState,
+  formData: FormData
+): Promise<ReleaseState> {
+  const reference = formData.get("reference");
+  if (typeof reference !== "string") return { error: "Invalid submission" };
+
+  const transaction = await prisma.escrowTransaction.findUnique({
+    where: { reference },
+  });
+  if (!transaction) return { error: "Order not found" };
+
+  try {
+    await prisma.$transaction((tx) => releaseFunds(tx, transaction));
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Could not release funds" };
+  }
+
+  revalidatePath(`/pay/${reference}`);
+  return {};
+}
+
+// ---------------------------------------------------------------------------
+// Flow E: buyer reports a problem during the inspection window
+// ---------------------------------------------------------------------------
+
+const disputeSchema = z.object({
+  reference: z.string(),
+  reason: z.enum(["DAMAGED", "WRONG_ITEM", "OTHER"]),
+  description: z.string().min(10, "Give a few more details"),
+});
+
+export interface DisputeState {
+  error?: string;
+}
+
+export async function raiseDisputeAction(
+  _prevState: DisputeState,
+  formData: FormData
+): Promise<DisputeState> {
+  const parsed = disputeSchema.safeParse({
+    reference: formData.get("reference"),
+    reason: formData.get("reason"),
+    description: formData.get("description"),
+  });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+  const { reference, reason, description } = parsed.data;
+
+  const transaction = await prisma.escrowTransaction.findUnique({
+    where: { reference },
+  });
+  if (!transaction) return { error: "Order not found" };
+
+  const files = formData.getAll("evidence").filter((f): f is File => f instanceof File);
+  const evidenceUrls = await saveDisputeEvidence(files, reference);
+
+  try {
+    await prisma.$transaction((tx) =>
+      raiseDispute(tx, transaction, { reason, description, evidenceUrls })
+    );
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Could not open dispute" };
+  }
+
+  revalidatePath(`/pay/${reference}`);
+  return {};
+}
+
+// ---------------------------------------------------------------------------
+// Seller payouts: bank details + withdraw (Phase 4 — seller dashboard)
+// ---------------------------------------------------------------------------
+
+const bankDetailsSchema = z.object({
+  bankCode: z.string().min(1, "Select a bank"),
+  accountNumber: z.string().regex(/^\d{10}$/, "Enter a valid 10-digit account number"),
+});
+
+export interface BankDetailsState {
+  error?: string;
+  success?: boolean;
+}
+
+export async function setupSellerBankAction(
+  _prevState: BankDetailsState,
+  formData: FormData
+): Promise<BankDetailsState> {
+  const seller = await getCurrentSeller();
+  if (!seller) return { error: "Please sign in as a seller" };
+
+  const parsed = bankDetailsSchema.safeParse({
+    bankCode: formData.get("bankCode"),
+    accountNumber: formData.get("accountNumber"),
+  });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+
+  const { bankCode, accountNumber } = parsed.data;
+
+  try {
+    const resolved = await resolveAccountNumber(accountNumber, bankCode);
+    const recipient = await createTransferRecipient({
+      name: resolved.account_name,
+      accountNumber,
+      bankCode,
+    });
+
+    await prisma.user.update({
+      where: { id: seller.id },
+      data: {
+        bankCode,
+        accountNumber,
+        accountName: resolved.account_name,
+        paystackRecipientCode: recipient.recipient_code,
+      },
+    });
+  } catch (err) {
+    console.error("[setupSellerBankAction] Paystack error", err);
+    return {
+      error:
+        err instanceof Error
+          ? err.message
+          : "Could not verify that account. Check the details and try again.",
+    };
+  }
+
+  revalidatePath("/dashboard/seller");
+  return { success: true };
+}
+
+export interface WithdrawState {
+  error?: string;
+  success?: boolean;
+}
+
+export async function withdrawToBankAction(
+  _prevState: WithdrawState,
+  _formData: FormData
+): Promise<WithdrawState> {
+  const seller = await getCurrentSeller();
+  if (!seller) return { error: "Please sign in as a seller" };
+
+  if (!seller.paystackRecipientCode) {
+    return { error: "Add your bank details before withdrawing" };
+  }
+  if (seller.walletBalance.lessThanOrEqualTo(0)) {
+    return { error: "No funds available to withdraw" };
+  }
+
+  const amount = seller.walletBalance;
+  const reference = `WD-${generateReference().slice(4)}`; // reuse the TRX-xxxxx-NG shape, prefixed WD
+
+  try {
+    await initiateTransfer({
+      amountKobo: nairaToKobo(amount),
+      recipientCode: seller.paystackRecipientCode,
+      reference,
+      reason: "TrustPay NG seller payout",
+    });
+  } catch (err) {
+    console.error("[withdrawToBankAction] Paystack error", err);
+    return {
+      error: err instanceof Error ? err.message : "Transfer failed, please try again",
+    };
+  }
+
+  await prisma.$transaction(async (tx) => {
+    const updated = await tx.user.update({
+      where: { id: seller.id },
+      data: { walletBalance: { decrement: amount } },
+    });
+    await tx.ledgerEntry.create({
+      data: {
+        userId: seller.id,
+        type: "DEBIT",
+        amount,
+        balanceAfter: updated.walletBalance,
+        description: `Withdrawal to ${seller.accountName ?? "bank"} (${reference})`,
+      },
+    });
+  });
+
+  revalidatePath("/dashboard/seller");
+  return { success: true };
+}
