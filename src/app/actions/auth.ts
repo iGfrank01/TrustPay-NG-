@@ -1,19 +1,24 @@
 "use server";
 
 import { z } from "zod";
+import { randomBytes } from "crypto";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { createSession, destroySession } from "@/lib/session";
 import { hashPassword, verifyPassword } from "@/lib/password";
 import { getPlatformConfig } from "@/lib/config";
+import { sendPasswordResetLink } from "@/lib/notify";
 
+const PHONE_REGEX = /^(\+234|0)[789][01]\d{8}$/;
+
+// phone/fullName/businessName are only required on the sign-up path (an
+// email that doesn't already belong to a seller) — the sign-in form the
+// returning-user UI submits never includes them.
 const loginSchema = z.object({
   email: z.string().email("Enter a valid email"),
   password: z.string().min(8, "Password must be at least 8 characters"),
-  phone: z
-    .string()
-    .regex(/^(\+234|0)[789][01]\d{8}$/, "Enter a valid Nigerian phone number"),
-  fullName: z.string().min(2, "Enter your full name"),
+  phone: z.string().optional(),
+  fullName: z.string().optional(),
   businessName: z.string().optional(),
 });
 
@@ -34,8 +39,8 @@ export async function loginSellerAction(
   const parsed = loginSchema.safeParse({
     email: formData.get("email"),
     password: formData.get("password"),
-    phone: formData.get("phone"),
-    fullName: formData.get("fullName"),
+    phone: formData.get("phone") || undefined,
+    fullName: formData.get("fullName") || undefined,
     businessName: formData.get("businessName") || undefined,
   });
 
@@ -67,6 +72,13 @@ export async function loginSellerAction(
       return { error: "New sign-ups are temporarily closed. Please check back later." };
     }
 
+    if (!phone || !PHONE_REGEX.test(phone)) {
+      return { error: "Enter a valid Nigerian phone number" };
+    }
+    if (!fullName || fullName.trim().length < 2) {
+      return { error: "Enter your full name" };
+    }
+
     const phoneTaken = await prisma.user.findUnique({ where: { phone } });
     if (phoneTaken) {
       return { error: "That phone number is already registered to another account" };
@@ -80,6 +92,97 @@ export async function loginSellerAction(
 
   await createSession(user.id);
   redirect("/dashboard/seller");
+}
+
+// ---------------------------------------------------------------------------
+// Forgot / reset password (sellers)
+// ---------------------------------------------------------------------------
+
+const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000; // 1 hour
+
+export interface ForgotPasswordState {
+  error?: string;
+  success?: boolean;
+  devResetUrl?: string; // shown only when neither Resend nor Termii is configured
+}
+
+const forgotPasswordSchema = z.object({
+  email: z.string().email("Enter a valid email"),
+});
+
+export async function requestPasswordResetAction(
+  _prevState: ForgotPasswordState,
+  formData: FormData
+): Promise<ForgotPasswordState> {
+  const parsed = forgotPasswordSchema.safeParse({ email: formData.get("email") });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+
+  const user = await prisma.user.findUnique({ where: { email: parsed.data.email } });
+
+  // Never reveal whether an account exists for this email — same success
+  // message either way, just without a token to show in dev mode.
+  if (!user || user.role !== "SELLER") {
+    return { success: true };
+  }
+
+  const token = randomBytes(32).toString("hex");
+  const passwordResetExpiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS);
+
+  await prisma.user.update({
+    where: { id: user.id },
+    data: { passwordResetToken: token, passwordResetExpiresAt },
+  });
+
+  const config = await getPlatformConfig();
+  const resetUrl = `${process.env.NEXT_PUBLIC_APP_URL}/reset-password?token=${token}`;
+
+  const result = await sendPasswordResetLink({
+    email: user.email,
+    phone: user.phone,
+    resetUrl,
+    platformName: config.platformName,
+  });
+
+  return { success: true, devResetUrl: result.delivered ? undefined : resetUrl };
+}
+
+export interface ResetPasswordState {
+  error?: string;
+}
+
+const resetPasswordSchema = z.object({
+  token: z.string().min(1, "Missing reset token"),
+  password: z.string().min(8, "Password must be at least 8 characters"),
+});
+
+export async function resetPasswordAction(
+  _prevState: ResetPasswordState,
+  formData: FormData
+): Promise<ResetPasswordState> {
+  const parsed = resetPasswordSchema.safeParse({
+    token: formData.get("token"),
+    password: formData.get("password"),
+  });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+  const { token, password } = parsed.data;
+
+  const user = await prisma.user.findUnique({ where: { passwordResetToken: token } });
+  if (!user || !user.passwordResetExpiresAt || user.passwordResetExpiresAt < new Date()) {
+    return { error: "This reset link is invalid or has expired. Request a new one." };
+  }
+
+  const passwordHash = await hashPassword(password);
+  await prisma.user.update({
+    where: { id: user.id },
+    data: { passwordHash, passwordResetToken: null, passwordResetExpiresAt: null },
+  });
+
+  await createSession(user.id);
+  redirect(user.role === "ADMIN" ? "/dashboard/admin" : "/dashboard/seller");
 }
 
 export async function logoutAction() {

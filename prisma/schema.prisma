@@ -45,26 +45,28 @@ enum EscrowStatus {
 }
 
 model User {
-  id                    String    @id @default(cuid())
-  email                 String    @unique
-  phone                 String    @unique
-  passwordHash          String
-  fullName              String
-  businessName          String?
-  role                  Role      @default(BUYER)
-  kycStatus             KYCStatus @default(UNVERIFIED)
-  bvnOrNinHash          String?
-  bankCode              String?
-  accountNumber         String?
-  accountName           String?
-  paystackRecipientCode String?
-  walletBalance         Decimal   @default(0.00) @db.Decimal(12, 2)
-  isSuspended           Boolean   @default(false)
-  suspendedReason       String?
-  isVerifiedVendor      Boolean   @default(false)
-  customFeePercent      Float? // VIP/partner override of PlatformConfig.escrowFeePercent for this seller
-  createdAt             DateTime  @default(now())
-  updatedAt             DateTime  @updatedAt
+  id                     String    @id @default(cuid())
+  email                  String    @unique
+  phone                  String    @unique
+  passwordHash           String
+  fullName               String
+  businessName           String?
+  role                   Role      @default(BUYER)
+  kycStatus              KYCStatus @default(UNVERIFIED)
+  bvnOrNinHash           String?
+  bankCode               String?
+  accountNumber          String?
+  accountName            String?
+  paystackRecipientCode  String?
+  walletBalance          Decimal   @default(0.00) @db.Decimal(12, 2)
+  isSuspended            Boolean   @default(false)
+  suspendedReason        String?
+  isVerifiedVendor       Boolean   @default(false)
+  customFeePercent       Float? // VIP/partner override of PlatformConfig.escrowFeePercent for this seller
+  passwordResetToken     String?   @unique
+  passwordResetExpiresAt DateTime?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
 
   sales          EscrowTransaction[] @relation("SellerTransactions")
   purchases      EscrowTransaction[] @relation("BuyerTransactions")
