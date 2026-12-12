@@ -461,8 +461,11 @@ export async function withdrawToBankAction(
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Transfer failed, please try again";
-    if (!STARTER_BUSINESS_REJECTION.test(message)) {
-      console.error("[withdrawToBankAction] Paystack error", err);
+    const matchedStarterBusiness = STARTER_BUSINESS_REJECTION.test(message);
+    console.error(
+      `[withdrawToBankAction] Paystack transfer failed for ${reference}: "${message}" (starter-business match: ${matchedStarterBusiness})`
+    );
+    if (!matchedStarterBusiness) {
       return { error: message };
     }
     // Starter Business accounts can't send third-party payouts automatically —
@@ -470,31 +473,40 @@ export async function withdrawToBankAction(
     starterBusinessReason = message;
   }
 
-  await prisma.$transaction(async (tx) => {
-    const updated = await tx.user.update({
-      where: { id: seller.id },
-      data: { walletBalance: { decrement: amount } },
-    });
-    await tx.ledgerEntry.create({
-      data: {
-        userId: seller.id,
-        type: "DEBIT",
-        amount,
-        balanceAfter: updated.walletBalance,
-        description: `Withdrawal to ${seller.accountName ?? "bank"} (${reference})`,
-      },
-    });
-    if (starterBusinessReason) {
-      await tx.payoutRequest.create({
+  try {
+    await prisma.$transaction(async (tx) => {
+      const updated = await tx.user.update({
+        where: { id: seller.id },
+        data: { walletBalance: { decrement: amount } },
+      });
+      await tx.ledgerEntry.create({
         data: {
-          sellerId: seller.id,
+          userId: seller.id,
+          type: "DEBIT",
           amount,
-          reference,
-          reason: starterBusinessReason,
+          balanceAfter: updated.walletBalance,
+          description: `Withdrawal to ${seller.accountName ?? "bank"} (${reference})`,
         },
       });
-    }
-  });
+      if (starterBusinessReason) {
+        await tx.payoutRequest.create({
+          data: {
+            sellerId: seller.id,
+            amount,
+            reference,
+            reason: starterBusinessReason,
+          },
+        });
+      }
+    });
+  } catch (err) {
+    console.error(`[withdrawToBankAction] DB transaction failed for ${reference}`, err);
+    return {
+      error: starterBusinessReason
+        ? "Could not queue the withdrawal request, please try again"
+        : "Transfer succeeded with Paystack but recording it failed — contact support",
+    };
+  }
 
   revalidatePath("/dashboard/seller");
   return starterBusinessReason ? { success: true, queued: true } : { success: true };
