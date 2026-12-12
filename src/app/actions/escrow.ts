@@ -426,10 +426,12 @@ export interface WithdrawState {
   queued?: boolean; // true when Paystack couldn't pay instantly and it's now a PENDING_MANUAL payout request
 }
 
-// Paystack rejects third-party transfers for Starter Business accounts with
-// wording along these lines; match loosely since Paystack doesn't document
-// a stable error code for this case.
-const STARTER_BUSINESS_REJECTION = /starter business|starter plan|third[- ]?part(?:y|ies)/i;
+// Paystack's exact wording for this rejection is:
+//   "You cannot initiate third party payouts as a starter business"
+// Match that literal phrase first (case-insensitive), with looser variants
+// as a fallback since Paystack doesn't document a stable error code here.
+const STARTER_BUSINESS_REJECTION =
+  /you cannot initiate third party payouts as a starter business|starter business|starter plan|third[- ]?part(?:y|ies)/i;
 
 export async function withdrawToBankAction(
   _prevState: WithdrawState,
