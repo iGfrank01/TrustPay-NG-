@@ -3,6 +3,7 @@ import { getCurrentAdmin } from "@/lib/session";
 import { prisma } from "@/lib/prisma";
 import { adminLogoutAction } from "@/app/actions/auth";
 import { DisputeCard } from "./DisputeCard";
+import { PayoutRequestCard } from "./PayoutRequestCard";
 
 export default async function AdminDashboardPage() {
   const admin = await getCurrentAdmin();
@@ -11,6 +12,12 @@ export default async function AdminDashboardPage() {
   const disputed = await prisma.escrowTransaction.findMany({
     where: { status: "DISPUTED" },
     include: { dispute: true, seller: true },
+    orderBy: { createdAt: "asc" },
+  });
+
+  const pendingPayouts = await prisma.payoutRequest.findMany({
+    where: { status: "PENDING_MANUAL" },
+    include: { seller: true },
     orderBy: { createdAt: "asc" },
   });
 
@@ -52,6 +59,26 @@ export default async function AdminDashboardPage() {
             />
           ) : null
         )}
+      </div>
+
+      <h2 className="mt-10 text-xl font-semibold text-slate-900">
+        Pending Manual Payouts
+      </h2>
+      <div className="mt-4 space-y-4">
+        {pendingPayouts.length === 0 && (
+          <p className="text-sm text-slate-500">No pending manual payouts.</p>
+        )}
+        {pendingPayouts.map((payout) => (
+          <PayoutRequestCard
+            key={payout.id}
+            id={payout.id}
+            reference={payout.reference}
+            amount={payout.amount.toString()}
+            sellerName={payout.seller.businessName || payout.seller.fullName}
+            reason={payout.reason}
+            createdAt={payout.createdAt.toISOString()}
+          />
+        ))}
       </div>
     </div>
   );

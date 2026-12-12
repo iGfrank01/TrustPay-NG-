@@ -423,7 +423,13 @@ export async function setupSellerBankAction(
 export interface WithdrawState {
   error?: string;
   success?: boolean;
+  queued?: boolean; // true when Paystack couldn't pay instantly and it's now a PENDING_MANUAL payout request
 }
+
+// Paystack rejects third-party transfers for Starter Business accounts with
+// wording along these lines; match loosely since Paystack doesn't document
+// a stable error code for this case.
+const STARTER_BUSINESS_REJECTION = /starter business|starter plan|third[- ]?part(?:y|ies)/i;
 
 export async function withdrawToBankAction(
   _prevState: WithdrawState,
@@ -442,6 +448,8 @@ export async function withdrawToBankAction(
   const amount = seller.walletBalance;
   const reference = `WD-${generateReference().slice(4)}`; // reuse the TRX-xxxxx-NG shape, prefixed WD
 
+  let starterBusinessReason: string | null = null;
+
   try {
     await initiateTransfer({
       amountKobo: nairaToKobo(amount),
@@ -450,10 +458,14 @@ export async function withdrawToBankAction(
       reason: "TrustPay NG seller payout",
     });
   } catch (err) {
-    console.error("[withdrawToBankAction] Paystack error", err);
-    return {
-      error: err instanceof Error ? err.message : "Transfer failed, please try again",
-    };
+    const message = err instanceof Error ? err.message : "Transfer failed, please try again";
+    if (!STARTER_BUSINESS_REJECTION.test(message)) {
+      console.error("[withdrawToBankAction] Paystack error", err);
+      return { error: message };
+    }
+    // Starter Business accounts can't send third-party payouts automatically —
+    // queue it for an admin to pay out-of-band instead of failing outright.
+    starterBusinessReason = message;
   }
 
   await prisma.$transaction(async (tx) => {
@@ -470,8 +482,18 @@ export async function withdrawToBankAction(
         description: `Withdrawal to ${seller.accountName ?? "bank"} (${reference})`,
       },
     });
+    if (starterBusinessReason) {
+      await tx.payoutRequest.create({
+        data: {
+          sellerId: seller.id,
+          amount,
+          reference,
+          reason: starterBusinessReason,
+        },
+      });
+    }
   });
 
   revalidatePath("/dashboard/seller");
-  return { success: true };
+  return starterBusinessReason ? { success: true, queued: true } : { success: true };
 }

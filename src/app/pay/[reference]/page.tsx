@@ -3,22 +3,35 @@ import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { formatNaira } from "@/lib/money";
 import { StatusBadge } from "@/components/StatusBadge";
+import { verifyPaymentOnRedirect } from "@/lib/verify-redirect";
 import { CheckoutForm } from "./CheckoutForm";
 import { Tracker } from "./Tracker";
 
 export default async function PayPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ reference: string }>;
+  searchParams: Promise<{ trxref?: string; reference?: string }>;
 }) {
   const { reference } = await params;
+  const sp = await searchParams;
 
-  const transaction = await prisma.escrowTransaction.findUnique({
+  let transaction = await prisma.escrowTransaction.findUnique({
     where: { reference },
     include: { seller: true },
   });
 
   if (!transaction) notFound();
+
+  // Paystack redirects the buyer back here (?trxref=...&reference=...) the
+  // instant checkout succeeds, often before the webhook arrives — confirm
+  // and fund it ourselves rather than leave the buyer stuck on the checkout
+  // form until the webhook eventually shows up.
+  if (transaction.status === "PENDING_PAYMENT" && (sp.trxref || sp.reference)) {
+    const verified = await verifyPaymentOnRedirect(transaction);
+    transaction = { ...transaction, ...verified };
+  }
 
   const totalDue = transaction.itemAmount.add(transaction.deliveryFee);
 

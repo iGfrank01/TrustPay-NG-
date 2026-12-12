@@ -28,6 +28,11 @@ enum FeePayer {
   SPLIT
 }
 
+enum PayoutStatus {
+  PENDING_MANUAL // Paystack rejected the automatic transfer (e.g. Starter Business account); queued for manual payout
+  PAID // Admin confirmed the seller was paid out-of-band
+}
+
 enum EscrowStatus {
   PENDING_PAYMENT // Link created, awaiting buyer deposit
   FUNDED // Paystack payment confirmed, seller told to ship
@@ -57,8 +62,9 @@ model User {
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
 
-  sales     EscrowTransaction[] @relation("SellerTransactions")
-  purchases EscrowTransaction[] @relation("BuyerTransactions")
+  sales          EscrowTransaction[] @relation("SellerTransactions")
+  purchases      EscrowTransaction[] @relation("BuyerTransactions")
+  payoutRequests PayoutRequest[]
 
   @@map("users")
 }
@@ -97,10 +103,10 @@ model EscrowTransaction {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@map("escrow_transactions")
   @@index([sellerId])
   @@index([buyerId])
   @@index([status])
+  @@map("escrow_transactions")
 }
 
 model Dispute {
@@ -128,9 +134,28 @@ model LedgerEntry {
   description   String
   createdAt     DateTime @default(now())
 
-  @@map("ledger_entries")
   @@index([userId])
   @@index([transactionId])
+  @@map("ledger_entries")
+}
+
+// A seller payout that Paystack's Transfer API couldn't send automatically
+// (e.g. a Starter Business account cannot initiate third-party payouts),
+// queued for an admin to pay out-of-band and mark PAID.
+model PayoutRequest {
+  id        String       @id @default(cuid())
+  sellerId  String
+  seller    User         @relation(fields: [sellerId], references: [id])
+  amount    Decimal      @db.Decimal(12, 2)
+  reference String       @unique
+  status    PayoutStatus @default(PENDING_MANUAL)
+  reason    String? // Paystack's rejection message, for admin context
+  paidAt    DateTime?
+  createdAt DateTime     @default(now())
+
+  @@index([sellerId])
+  @@index([status])
+  @@map("payout_requests")
 }
 
 // Idempotency log for Paystack webhook events, keyed by Paystack's event id.

@@ -111,6 +111,35 @@ export async function resolveDisputeReleaseToSellerAction(
   return { success: true };
 }
 
+export interface MarkPayoutPaidState {
+  error?: string;
+  success?: boolean;
+}
+
+/** Admin confirms a queued PENDING_MANUAL payout was paid out-of-band. */
+export async function markPayoutPaidAction(
+  _prevState: MarkPayoutPaidState,
+  formData: FormData
+): Promise<MarkPayoutPaidState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+
+  const id = formData.get("id");
+  if (typeof id !== "string" || !id) return { error: "Invalid payout request" };
+
+  const payout = await prisma.payoutRequest.findUnique({ where: { id } });
+  if (!payout) return { error: "Payout request not found" };
+  if (payout.status === "PAID") return { success: true };
+
+  await prisma.payoutRequest.update({
+    where: { id },
+    data: { status: "PAID", paidAt: new Date() },
+  });
+
+  revalidatePath("/dashboard/admin");
+  return { success: true };
+}
+
 /** Item was wrong or damaged -> buyer gets a full refund, seller gets nothing. */
 export async function resolveDisputeForBuyerAction(
   _prevState: ResolveDisputeState,

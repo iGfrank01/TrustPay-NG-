@@ -81,7 +81,12 @@ export function BankForm({
         {withdrawState.error && (
           <p className="mb-2 text-sm text-rose-600">{withdrawState.error}</p>
         )}
-        {withdrawState.success && (
+        {withdrawState.success && withdrawState.queued && (
+          <p className="mb-2 text-sm text-emerald-600">
+            Withdrawal request submitted — payouts process within 2 hours.
+          </p>
+        )}
+        {withdrawState.success && !withdrawState.queued && (
           <p className="mb-2 text-sm text-emerald-600">
             Withdrawal initiated.
           </p>
