@@ -8,7 +8,8 @@ import { prisma } from "@/lib/prisma";
 import { getCurrentSeller } from "@/lib/session";
 import { calculateFees } from "@/lib/escrow";
 import { generateReference } from "@/lib/reference";
-import { nairaToKobo } from "@/lib/money";
+import { nairaToKobo, koboToNaira, formatNaira } from "@/lib/money";
+import { getPlatformConfig, resolveSellerFeePercent } from "@/lib/config";
 import { saveDispatchProof, saveDisputeEvidence } from "@/lib/upload";
 import {
   markFunded,
@@ -50,6 +51,13 @@ export async function createEscrowLinkAction(
 ): Promise<CreateLinkState> {
   const seller = await getCurrentSeller();
   if (!seller) return { error: "Please sign in as a seller" };
+  if (seller.isSuspended) {
+    return {
+      error:
+        seller.suspendedReason ??
+        "Your account has been suspended. Contact support.",
+    };
+  }
 
   const parsed = createLinkSchema.safeParse({
     title: formData.get("title"),
@@ -64,7 +72,22 @@ export async function createEscrowLinkAction(
   }
 
   const { title, description, itemAmount, deliveryFee, feePayer } = parsed.data;
-  const fees = calculateFees(itemAmount, deliveryFee, feePayer);
+
+  const config = await getPlatformConfig();
+  const minOrder = koboToNaira(config.minOrderAmountKobo);
+  const maxOrder = koboToNaira(config.maxOrderAmountKobo);
+  if (itemAmount < minOrder || itemAmount > maxOrder) {
+    return {
+      error: `Item price must be between ${formatNaira(minOrder)} and ${formatNaira(maxOrder)}`,
+    };
+  }
+
+  const feePercent = resolveSellerFeePercent(seller, config);
+  const fees = calculateFees(itemAmount, deliveryFee, feePayer, {
+    feePercent,
+    minFeeKobo: config.minEscrowFeeKobo,
+    maxFeeKobo: config.maxEscrowFeeKobo,
+  });
 
   for (let attempt = 0; attempt < MAX_REFERENCE_RETRIES; attempt++) {
     try {
@@ -76,6 +99,7 @@ export async function createEscrowLinkAction(
           itemAmount,
           deliveryFee,
           escrowFee: fees.escrowFee,
+          feePercentApplied: fees.feePercentApplied,
           feePayer,
           totalPaid: fees.totalPaid,
           sellerId: seller.id,
@@ -269,8 +293,12 @@ export async function verifyDeliveryOtpAction(
   });
   if (!transaction) return { error: "Order not found" };
 
+  const config = await getPlatformConfig();
+
   try {
-    await prisma.$transaction((tx) => verifyDelivery(tx, transaction, otp));
+    await prisma.$transaction((tx) =>
+      verifyDelivery(tx, transaction, otp, config.autoReleaseHours)
+    );
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Verification failed" };
   }
@@ -388,11 +416,23 @@ export async function setupSellerBankAction(
   }
 
   const { bankCode, accountNumber } = parsed.data;
+  const config = await getPlatformConfig();
 
   try {
-    const resolved = await resolveAccountNumber(accountNumber, bankCode);
+    let accountName: string;
+    try {
+      const resolved = await resolveAccountNumber(accountNumber, bankCode);
+      accountName = resolved.account_name;
+    } catch (err) {
+      // When verification is required (the default), a resolution failure
+      // blocks setup. When the admin has turned it off, fall back to an
+      // unverified record rather than refusing to save the seller's bank.
+      if (config.requireBankVerification) throw err;
+      accountName = "Unverified account";
+    }
+
     const recipient = await createTransferRecipient({
-      name: resolved.account_name,
+      name: accountName,
       accountNumber,
       bankCode,
     });
@@ -402,7 +442,7 @@ export async function setupSellerBankAction(
       data: {
         bankCode,
         accountNumber,
-        accountName: resolved.account_name,
+        accountName,
         paystackRecipientCode: recipient.recipient_code,
       },
     });
@@ -439,12 +479,29 @@ export async function withdrawToBankAction(
 ): Promise<WithdrawState> {
   const seller = await getCurrentSeller();
   if (!seller) return { error: "Please sign in as a seller" };
+  if (seller.isSuspended) {
+    return {
+      error:
+        seller.suspendedReason ??
+        "Your account has been suspended. Contact support.",
+    };
+  }
+
+  const config = await getPlatformConfig();
+  if (!config.payoutsEnabled) {
+    return { error: "Withdrawals are temporarily disabled. Please try again later." };
+  }
 
   if (!seller.paystackRecipientCode) {
     return { error: "Add your bank details before withdrawing" };
   }
   if (seller.walletBalance.lessThanOrEqualTo(0)) {
     return { error: "No funds available to withdraw" };
+  }
+
+  const minWithdrawal = koboToNaira(config.minWithdrawalKobo);
+  if (seller.walletBalance.lessThan(minWithdrawal)) {
+    return { error: `Minimum withdrawal is ${formatNaira(minWithdrawal)}` };
   }
 
   const amount = seller.walletBalance;
@@ -457,7 +514,7 @@ export async function withdrawToBankAction(
       amountKobo: nairaToKobo(amount),
       recipientCode: seller.paystackRecipientCode,
       reference,
-      reason: "TrustPay NG seller payout",
+      reason: `${config.platformName} seller payout`,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Transfer failed, please try again";

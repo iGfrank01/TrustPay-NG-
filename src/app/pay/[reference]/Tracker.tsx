@@ -42,11 +42,13 @@ export function Tracker({
   status,
   deliveryOtp,
   autoReleaseAt,
+  platformName,
 }: {
   reference: string;
   status: EscrowStatus;
   deliveryOtp: string | null;
   autoReleaseAt: string | null;
+  platformName: string;
 }) {
   const [state, formAction] = useActionState(
     confirmAndReleaseAction,
@@ -112,20 +114,22 @@ export function Tracker({
               Confirm Item &amp; Release Funds
             </SubmitButton>
           </form>
-          {!expired && <ReportProblemModal reference={reference} />}
+          {!expired && (
+            <ReportProblemModal reference={reference} platformName={platformName} />
+          )}
         </div>
       )}
 
       {status === "COMPLETED" && (
         <p className="text-center text-sm text-emerald-700">
           Delivery confirmed — funds released to the seller. Thank you for
-          using TrustPay NG.
+          using {platformName}.
         </p>
       )}
 
       {status === "DISPUTED" && (
         <p className="text-center text-sm text-rose-600">
-          Funds are frozen while a TrustPay NG admin reviews your report.
+          Funds are frozen while a {platformName} admin reviews your report.
           We&apos;ll update this page once it&apos;s resolved.
         </p>
       )}

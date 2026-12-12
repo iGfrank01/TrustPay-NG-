@@ -1,7 +1,13 @@
 import Link from "next/link";
 import { CheckCircle2, MessageCircle, Zap } from "lucide-react";
 
-export function Hero() {
+export function Hero({
+  platformName,
+  autoReleaseHours,
+}: {
+  platformName: string;
+  autoReleaseHours: number;
+}) {
   return (
     <section className="relative overflow-hidden bg-gradient-to-b from-emerald-50/60 to-white">
       <div className="mx-auto grid max-w-6xl gap-12 px-4 py-16 sm:px-6 sm:py-24 lg:grid-cols-2 lg:items-center">
@@ -18,9 +24,9 @@ export function Hero() {
           </h1>
 
           <p className="mt-5 max-w-lg text-base leading-7 text-slate-600">
-            TrustPay NG holds your buyer&apos;s money in escrow until delivery.
+            {platformName} holds your buyer&apos;s money in escrow until delivery.
             The moment they tap &ldquo;Confirm &amp; Release,&rdquo; your payout lands
-            in your wallet instantly — no waiting. If they go quiet, a 24-hour
+            in your wallet instantly — no waiting. If they go quiet, a {autoReleaseHours}-hour
             safety timer releases it for you automatically.
           </p>
 
@@ -45,7 +51,7 @@ export function Hero() {
           </div>
           <div className="mt-2 flex items-center gap-2 text-xs text-slate-500">
             <Zap className="h-4 w-4 text-brand" />
-            Instant payout on confirmation — 24h auto-release as a fallback.
+            Instant payout on confirmation — {autoReleaseHours}h auto-release as a fallback.
           </div>
         </div>
 

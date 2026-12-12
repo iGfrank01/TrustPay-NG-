@@ -42,11 +42,13 @@ export async function markDispatched(
   });
 }
 
-/** Flow C (part 2): rider/seller enters the buyer's OTP -> inspection window starts. */
+/** Flow C (part 2): rider/seller enters the buyer's OTP -> inspection window starts.
+ *  `autoReleaseHours` comes from PlatformConfig at the call site — never hardcode it here. */
 export async function verifyDelivery(
   tx: Prisma.TransactionClient,
   transaction: EscrowTransaction,
-  otp: string
+  otp: string,
+  autoReleaseHours: number
 ): Promise<EscrowTransaction> {
   if (transaction.status !== "DISPATCHED") {
     throw new EscrowFlowError(
@@ -58,7 +60,9 @@ export async function verifyDelivery(
   }
 
   const deliveredAt = new Date();
-  const autoReleaseAt = new Date(deliveredAt.getTime() + 24 * 60 * 60 * 1000);
+  const autoReleaseAt = new Date(
+    deliveredAt.getTime() + autoReleaseHours * 60 * 60 * 1000
+  );
 
   return tx.escrowTransaction.update({
     where: { id: transaction.id },
@@ -223,6 +227,87 @@ export async function resolveDisputeReleaseToSeller(
   return tx.escrowTransaction.update({
     where: { id: transaction.id },
     data: { status: "COMPLETED", completedAt: new Date() },
+  });
+}
+
+const FORCE_RELEASABLE_STATUSES: EscrowTransaction["status"][] = [
+  "FUNDED",
+  "DISPATCHED",
+  "DELIVERED_PENDING",
+];
+
+/**
+ * Admin override for a stuck order (Tab 3's "Force Release"): pays the
+ * seller the same amount a normal buyer confirmation would have, from any
+ * non-terminal status — not just DELIVERED_PENDING.
+ */
+export async function forceReleaseFunds(
+  tx: Prisma.TransactionClient,
+  transaction: EscrowTransaction,
+  adminNotes: string
+): Promise<EscrowTransaction> {
+  if (!FORCE_RELEASABLE_STATUSES.includes(transaction.status)) {
+    throw new EscrowFlowError(
+      `Cannot force-release from status ${transaction.status}`
+    );
+  }
+
+  const { sellerShare } = splitFee(transaction.escrowFee, transaction.feePayer);
+  const payout = transaction.itemAmount
+    .add(transaction.deliveryFee)
+    .sub(sellerShare);
+
+  const seller = await tx.user.update({
+    where: { id: transaction.sellerId },
+    data: { walletBalance: { increment: payout } },
+  });
+
+  await tx.ledgerEntry.create({
+    data: {
+      userId: transaction.sellerId,
+      transactionId: transaction.id,
+      type: "CREDIT",
+      amount: payout,
+      balanceAfter: seller.walletBalance,
+      description: `Admin force-release for ${transaction.reference}: ${adminNotes}`,
+    },
+  });
+
+  return tx.escrowTransaction.update({
+    where: { id: transaction.id },
+    data: { status: "COMPLETED", completedAt: new Date() },
+  });
+}
+
+const FORCE_REFUNDABLE_STATUSES: EscrowTransaction["status"][] = [
+  "FUNDED",
+  "DISPATCHED",
+  "DELIVERED_PENDING",
+  "DISPUTED",
+];
+
+/** Admin override for a stuck order (Tab 3's "Force Refund"): buyer gets a full refund, seller gets nothing. */
+export async function forceRefundFunds(
+  tx: Prisma.TransactionClient,
+  transaction: EscrowTransaction,
+  adminNotes: string
+): Promise<EscrowTransaction> {
+  if (!FORCE_REFUNDABLE_STATUSES.includes(transaction.status)) {
+    throw new EscrowFlowError(
+      `Cannot force-refund from status ${transaction.status}`
+    );
+  }
+
+  if (transaction.status === "DISPUTED") {
+    await tx.dispute.update({
+      where: { transactionId: transaction.id },
+      data: { status: "RESOLVED_BUYER", adminNotes: `Force refund: ${adminNotes}` },
+    });
+  }
+
+  return tx.escrowTransaction.update({
+    where: { id: transaction.id },
+    data: { status: "REFUNDED" },
   });
 }
 

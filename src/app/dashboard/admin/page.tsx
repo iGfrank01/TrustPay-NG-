@@ -1,32 +1,215 @@
 import { redirect } from "next/navigation";
 import { getCurrentAdmin } from "@/lib/session";
 import { prisma } from "@/lib/prisma";
+import { getPlatformConfig } from "@/lib/config";
 import { adminLogoutAction } from "@/app/actions/auth";
-import { DisputeCard } from "./DisputeCard";
-import { PayoutRequestCard } from "./PayoutRequestCard";
+import { AdminTabs } from "./AdminTabs";
+
+const FUNDED_OR_LATER = new Set([
+  "FUNDED",
+  "DISPATCHED",
+  "DELIVERED_PENDING",
+  "COMPLETED",
+  "DISPUTED",
+  "REFUNDED",
+]);
+const ACTIVE_ESCROW_STATUSES = new Set([
+  "FUNDED",
+  "DISPATCHED",
+  "DELIVERED_PENDING",
+  "DISPUTED",
+]);
 
 export default async function AdminDashboardPage() {
   const admin = await getCurrentAdmin();
   if (!admin) redirect("/admin/login");
 
-  const disputed = await prisma.escrowTransaction.findMany({
-    where: { status: "DISPUTED" },
-    include: { dispute: true, seller: true },
-    orderBy: { createdAt: "asc" },
+  const config = await getPlatformConfig();
+
+  const [transactions, pendingPayouts, paidPayouts, users, auditLogs] =
+    await Promise.all([
+      prisma.escrowTransaction.findMany({
+        include: { seller: true, buyer: true, dispute: true },
+        orderBy: { createdAt: "desc" },
+      }),
+      prisma.payoutRequest.findMany({
+        where: { status: "PENDING_MANUAL" },
+        include: { seller: true },
+        orderBy: { createdAt: "asc" },
+      }),
+      prisma.payoutRequest.findMany({
+        where: { status: "PAID" },
+        include: { seller: true },
+        orderBy: { paidAt: "desc" },
+        take: 50,
+      }),
+      prisma.user.findMany({
+        where: { role: { in: ["SELLER", "BUYER"] } },
+        orderBy: { createdAt: "desc" },
+      }),
+      prisma.adminAuditLog.findMany({
+        orderBy: { createdAt: "desc" },
+        take: 200,
+      }),
+    ]);
+
+  const ledgerEntries = await prisma.ledgerEntry.findMany({
+    where: { userId: { in: users.map((u) => u.id) } },
+    orderBy: { createdAt: "desc" },
   });
 
-  const pendingPayouts = await prisma.payoutRequest.findMany({
-    where: { status: "PENDING_MANUAL" },
-    include: { seller: true },
-    orderBy: { createdAt: "asc" },
+  // --- KPI strip -------------------------------------------------------
+  let gmv = 0;
+  let netRevenue = 0;
+  let activeEscrow = 0;
+  let disputesEverRaised = 0;
+  let fundedOrLaterCount = 0;
+  for (const t of transactions) {
+    const itemPlusDelivery = Number(t.itemAmount) + Number(t.deliveryFee);
+    if (FUNDED_OR_LATER.has(t.status)) {
+      gmv += itemPlusDelivery;
+      fundedOrLaterCount += 1;
+    }
+    if (t.status === "COMPLETED") netRevenue += Number(t.escrowFee);
+    if (ACTIVE_ESCROW_STATUSES.has(t.status)) activeEscrow += itemPlusDelivery;
+    if (t.dispute) disputesEverRaised += 1;
+  }
+  const disputeRate =
+    fundedOrLaterCount > 0 ? (disputesEverRaised / fundedOrLaterCount) * 100 : 0;
+  const sellerCount = users.filter((u) => u.role === "SELLER").length;
+  const buyerCount = users.filter((u) => u.role === "BUYER").length;
+
+  // --- Per-user order/dispute counts, from the same transactions list ---
+  const salesCountByUser = new Map<string, number>();
+  const purchasesCountByUser = new Map<string, number>();
+  const disputeCountByUser = new Map<string, number>();
+  for (const t of transactions) {
+    salesCountByUser.set(t.sellerId, (salesCountByUser.get(t.sellerId) ?? 0) + 1);
+    if (t.buyerId) {
+      purchasesCountByUser.set(
+        t.buyerId,
+        (purchasesCountByUser.get(t.buyerId) ?? 0) + 1
+      );
+    }
+    if (t.dispute) {
+      disputeCountByUser.set(t.sellerId, (disputeCountByUser.get(t.sellerId) ?? 0) + 1);
+      if (t.buyerId) {
+        disputeCountByUser.set(t.buyerId, (disputeCountByUser.get(t.buyerId) ?? 0) + 1);
+      }
+    }
+  }
+
+  const ledgerByUser = new Map<string, typeof ledgerEntries>();
+  for (const entry of ledgerEntries) {
+    const list = ledgerByUser.get(entry.userId) ?? [];
+    if (list.length < 10) list.push(entry); // most-recent 10, for the inline wallet inspector
+    ledgerByUser.set(entry.userId, list);
+  }
+
+  const usersWithStats = users.map((u) => ({
+    id: u.id,
+    fullName: u.fullName,
+    businessName: u.businessName,
+    email: u.email,
+    phone: u.phone,
+    role: u.role,
+    bankCode: u.bankCode,
+    accountNumber: u.accountNumber,
+    accountName: u.accountName,
+    walletBalance: u.walletBalance.toString(),
+    isSuspended: u.isSuspended,
+    suspendedReason: u.suspendedReason,
+    isVerifiedVendor: u.isVerifiedVendor,
+    customFeePercent: u.customFeePercent,
+    orderCount:
+      (salesCountByUser.get(u.id) ?? 0) + (purchasesCountByUser.get(u.id) ?? 0),
+    disputeCount: disputeCountByUser.get(u.id) ?? 0,
+    ledger: (ledgerByUser.get(u.id) ?? []).map((e) => ({
+      id: e.id,
+      type: e.type,
+      amount: e.amount.toString(),
+      balanceAfter: e.balanceAfter.toString(),
+      description: e.description,
+      createdAt: e.createdAt.toISOString(),
+    })),
+  }));
+
+  const transactionsSerialized = transactions.map((t) => ({
+    id: t.id,
+    reference: t.reference,
+    title: t.title,
+    status: t.status,
+    itemAmount: t.itemAmount.toString(),
+    deliveryFee: t.deliveryFee.toString(),
+    escrowFee: t.escrowFee.toString(),
+    totalPaid: t.totalPaid.toString(),
+    feePercentApplied: t.feePercentApplied,
+    sellerName: t.seller.businessName || t.seller.fullName,
+    buyerName: t.buyer?.fullName ?? t.buyerName ?? null,
+    hasDispute: Boolean(t.dispute),
+    createdAt: t.createdAt.toISOString(),
+  }));
+
+  const disputedOrders = transactions
+    .filter((t) => t.status === "DISPUTED" && t.dispute)
+    .map((order) => ({
+      reference: order.reference,
+      title: order.title,
+      itemAmount: order.itemAmount.toString(),
+      deliveryFee: order.deliveryFee.toString(),
+      sellerName: order.seller.businessName || order.seller.fullName,
+      dispatchProofUrl: order.dispatchProofUrl,
+      dispute: {
+        reason: order.dispute!.reason,
+        description: order.dispute!.description,
+        evidenceUrls: order.dispute!.evidenceUrls,
+      },
+    }));
+
+  const pendingPayoutsSerialized = pendingPayouts.map((p) => ({
+    id: p.id,
+    reference: p.reference,
+    amount: p.amount.toString(),
+    sellerName: p.seller.businessName || p.seller.fullName,
+    reason: p.reason,
+    createdAt: p.createdAt.toISOString(),
+  }));
+
+  const paidPayoutsSerialized = paidPayouts.map((p) => ({
+    id: p.id,
+    reference: p.reference,
+    amount: p.amount.toString(),
+    sellerName: p.seller.businessName || p.seller.fullName,
+    reason: p.reason,
+    createdAt: p.createdAt.toISOString(),
+    paidAt: p.paidAt?.toISOString() ?? null,
+  }));
+
+  const adminIds = Array.from(new Set(auditLogs.map((l) => l.adminId)));
+  const adminUsers = await prisma.user.findMany({
+    where: { id: { in: adminIds } },
+    select: { id: true, email: true },
   });
+  const adminEmailById = new Map(adminUsers.map((a) => [a.id, a.email]));
+
+  const auditLogsSerialized = auditLogs.map((l) => ({
+    id: l.id,
+    adminEmail: adminEmailById.get(l.adminId) ?? l.adminId,
+    action: l.action,
+    targetType: l.targetType,
+    targetId: l.targetId,
+    previousValue: l.previousValue,
+    newValue: l.newValue,
+    notes: l.notes,
+    createdAt: l.createdAt.toISOString(),
+  }));
 
   return (
-    <div className="mx-auto w-full max-w-3xl px-4 py-10">
+    <div className="mx-auto w-full max-w-6xl px-4 py-10">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">
-            Dispute Resolution
+            Founder &amp; Admin Command Center
           </h1>
           <p className="text-sm text-slate-500">{admin.email}</p>
         </div>
@@ -37,49 +220,39 @@ export default async function AdminDashboardPage() {
         </form>
       </div>
 
-      <div className="mt-8 space-y-4">
-        {disputed.length === 0 && (
-          <p className="text-sm text-slate-500">No open disputes.</p>
-        )}
-        {disputed.map((order) =>
-          order.dispute ? (
-            <DisputeCard
-              key={order.id}
-              reference={order.reference}
-              title={order.title}
-              itemAmount={order.itemAmount.toString()}
-              deliveryFee={order.deliveryFee.toString()}
-              sellerName={order.seller.businessName || order.seller.fullName}
-              dispatchProofUrl={order.dispatchProofUrl}
-              dispute={{
-                reason: order.dispute.reason,
-                description: order.dispute.description,
-                evidenceUrls: order.dispute.evidenceUrls,
-              }}
-            />
-          ) : null
-        )}
-      </div>
-
-      <h2 className="mt-10 text-xl font-semibold text-slate-900">
-        Pending Manual Payouts
-      </h2>
-      <div className="mt-4 space-y-4">
-        {pendingPayouts.length === 0 && (
-          <p className="text-sm text-slate-500">No pending manual payouts.</p>
-        )}
-        {pendingPayouts.map((payout) => (
-          <PayoutRequestCard
-            key={payout.id}
-            id={payout.id}
-            reference={payout.reference}
-            amount={payout.amount.toString()}
-            sellerName={payout.seller.businessName || payout.seller.fullName}
-            reason={payout.reason}
-            createdAt={payout.createdAt.toISOString()}
-          />
-        ))}
-      </div>
+      <AdminTabs
+        kpis={{
+          gmv,
+          netRevenue,
+          activeEscrow,
+          sellerCount,
+          buyerCount,
+          disputeRate,
+        }}
+        disputedOrders={disputedOrders}
+        pendingPayouts={pendingPayoutsSerialized}
+        paidPayouts={paidPayoutsSerialized}
+        users={usersWithStats}
+        transactions={transactionsSerialized}
+        config={{
+          platformName: config.platformName,
+          supportEmail: config.supportEmail,
+          supportWhatsApp: config.supportWhatsApp,
+          escrowFeePercent: config.escrowFeePercent,
+          minEscrowFeeKobo: config.minEscrowFeeKobo,
+          maxEscrowFeeKobo: config.maxEscrowFeeKobo,
+          minOrderAmountKobo: config.minOrderAmountKobo,
+          maxOrderAmountKobo: config.maxOrderAmountKobo,
+          minWithdrawalKobo: config.minWithdrawalKobo,
+          autoReleaseHours: config.autoReleaseHours,
+          payoutSlaHours: config.payoutSlaHours,
+          allowNewSignups: config.allowNewSignups,
+          payoutsEnabled: config.payoutsEnabled,
+          requireBankVerification: config.requireBankVerification,
+          announcementBanner: config.announcementBanner,
+        }}
+        auditLogs={auditLogsSerialized}
+      />
     </div>
   );
 }

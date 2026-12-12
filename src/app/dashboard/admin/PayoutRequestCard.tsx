@@ -17,6 +17,7 @@ interface PayoutRequestCardProps {
   sellerName: string;
   reason: string | null;
   createdAt: string;
+  paidAt?: string | null; // when set, renders as read-only history instead of a Mark Paid action
 }
 
 export function PayoutRequestCard({
@@ -26,13 +27,19 @@ export function PayoutRequestCard({
   sellerName,
   reason,
   createdAt,
+  paidAt,
 }: PayoutRequestCardProps) {
   const [state, action] = useActionState(markPayoutPaidAction, initialState);
 
-  if (state.success) {
+  if (state.success || paidAt) {
     return (
-      <div className="rounded-xl bg-emerald-50 p-4 text-sm text-emerald-700 ring-1 ring-emerald-600/20">
-        {reference} — marked paid.
+      <div className="flex items-center justify-between rounded-xl bg-emerald-50 p-4 text-sm text-emerald-700 ring-1 ring-emerald-600/20">
+        <span>
+          {formatNaira(amount)} to {sellerName} — {reference}
+        </span>
+        <span className="text-xs text-emerald-600">
+          {paidAt ? `Paid ${new Date(paidAt).toLocaleString("en-NG")}` : "Marked paid"}
+        </span>
       </div>
     );
   }

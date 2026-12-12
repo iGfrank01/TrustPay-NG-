@@ -6,12 +6,12 @@ import {
   type CreateLinkState,
 } from "@/app/actions/escrow";
 import { SubmitButton } from "@/components/SubmitButton";
-import { calculateFees } from "@/lib/escrow";
+import { calculateFees, type FeeConfig } from "@/lib/escrow";
 import { formatNaira } from "@/lib/money";
 
 const initialState: CreateLinkState = {};
 
-export function CreateLinkForm() {
+export function CreateLinkForm({ feeConfig }: { feeConfig: FeeConfig }) {
   const [state, formAction] = useActionState(
     createEscrowLinkAction,
     initialState
@@ -26,8 +26,8 @@ export function CreateLinkForm() {
     const item = Number(itemAmount);
     const delivery = Number(deliveryFee) || 0;
     if (!item || item <= 0) return null;
-    return calculateFees(item, delivery, feePayer);
-  }, [itemAmount, deliveryFee, feePayer]);
+    return calculateFees(item, delivery, feePayer, feeConfig);
+  }, [itemAmount, deliveryFee, feePayer, feeConfig]);
 
   const shareUrl = state.reference
     ? `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/pay/${state.reference}`
@@ -137,7 +137,7 @@ export function CreateLinkForm() {
       {preview && (
         <div className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600 ring-1 ring-slate-200">
           <div className="flex justify-between">
-            <span>Escrow fee (2%)</span>
+            <span>Escrow fee ({feeConfig.feePercent}%)</span>
             <span>{formatNaira(preview.escrowFee)}</span>
           </div>
           <div className="flex justify-between font-medium text-slate-900">

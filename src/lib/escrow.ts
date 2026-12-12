@@ -1,9 +1,13 @@
-// No dependency on @prisma/client's Decimal (or on Node built-ins like
-// crypto — see reference.ts for that) here: this file is imported from a
-// client component (CreateLinkForm, for the live fee preview), and either
-// pulls in things that can't bundle for the browser. Fees are at most 2
-// decimal places, so plain-number math with explicit rounding is precise
-// enough and keeps this file isomorphic.
+// Deliberately has no dependency on @prisma/client's Decimal (or on Node
+// built-ins like crypto — see reference.ts for that) here: this file is
+// imported from client components (CreateLinkForm, FeeCalculator, for the
+// live fee preview), and either pulls in things that can't bundle for the
+// browser. Fees are at most 2 decimal places, so plain-number math with
+// explicit rounding is precise enough and keeps this file isomorphic.
+//
+// No fee % or cap is hardcoded here — every caller (server action or client
+// preview) supplies a FeeConfig read from PlatformConfig (src/lib/config.ts),
+// so the admin-configurable rate is the only source of truth.
 
 type NumberLike = number | string | { toString(): string };
 type FeePayer = "SELLER" | "BUYER" | "SPLIT";
@@ -16,11 +20,21 @@ function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-/** Platform revenue rate, within the spec's 1.5%–2.5% range. */
-export const ESCROW_FEE_RATE = 0.02;
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(Math.max(value, min), max);
+}
+
+/** The escrow-fee rate (and caps) to apply, sourced from PlatformConfig —
+ *  and, for a given seller, their own customFeePercent override if set. */
+export interface FeeConfig {
+  feePercent: number; // e.g. 2.0 meaning 2%
+  minFeeKobo: number;
+  maxFeeKobo: number;
+}
 
 export interface FeeBreakdown {
   escrowFee: number;
+  feePercentApplied: number; // snapshot onto EscrowTransaction.feePercentApplied at creation time
   buyerShare: number;
   sellerShare: number;
   totalPaid: number; // what the buyer is charged at checkout
@@ -41,24 +55,33 @@ export function splitFee(
 }
 
 /**
- * Computes the escrow fee from itemAmount, splits it per feePayer, then
- * derives totalPaid (buyer's checkout charge) and sellerPayout (Flow D).
- * Used once, at link creation (Flow A) — release-time payout should instead
- * use splitFee() against the already-stored escrowFee, so a later change to
- * ESCROW_FEE_RATE can't retroactively change an existing order's numbers.
+ * Computes the escrow fee from itemAmount (rate and min/max caps from
+ * `feeConfig`), splits it per feePayer, then derives totalPaid (buyer's
+ * checkout charge) and sellerPayout (Flow D). Used once, at link creation
+ * (Flow A) — release-time payout should instead use splitFee() against the
+ * already-stored escrowFee, so a later change to PlatformConfig can't
+ * retroactively change an existing order's numbers.
  */
 export function calculateFees(
   itemAmount: NumberLike,
   deliveryFee: NumberLike,
-  feePayer: FeePayer
+  feePayer: FeePayer,
+  feeConfig: FeeConfig
 ): FeeBreakdown {
   const item = toNumber(itemAmount);
   const delivery = toNumber(deliveryFee);
-  const escrowFee = round2(item * ESCROW_FEE_RATE);
+  const minFeeNaira = feeConfig.minFeeKobo / 100;
+  const maxFeeNaira = feeConfig.maxFeeKobo / 100;
+  const escrowFee = clamp(
+    round2(item * (feeConfig.feePercent / 100)),
+    minFeeNaira,
+    maxFeeNaira
+  );
   const { buyerShare, sellerShare } = splitFee(escrowFee, feePayer);
 
   return {
     escrowFee,
+    feePercentApplied: feeConfig.feePercent,
     buyerShare,
     sellerShare,
     totalPaid: round2(item + delivery + buyerShare),

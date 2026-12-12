@@ -59,6 +59,10 @@ model User {
   accountName           String?
   paystackRecipientCode String?
   walletBalance         Decimal   @default(0.00) @db.Decimal(12, 2)
+  isSuspended           Boolean   @default(false)
+  suspendedReason       String?
+  isVerifiedVendor      Boolean   @default(false)
+  customFeePercent      Float? // VIP/partner override of PlatformConfig.escrowFeePercent for this seller
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
 
@@ -70,21 +74,22 @@ model User {
 }
 
 model EscrowTransaction {
-  id               String       @id @default(cuid())
-  reference        String       @unique // e.g. TRX-89234-NG
-  title            String
-  description      String
-  itemAmount       Decimal      @db.Decimal(12, 2)
-  deliveryFee      Decimal      @db.Decimal(12, 2)
-  escrowFee        Decimal      @db.Decimal(12, 2) // platform revenue, 1.5% to 2.5%
-  feePayer         FeePayer     @default(BUYER) // who the escrow fee is charged to
-  totalPaid        Decimal      @db.Decimal(12, 2)
-  status           EscrowStatus @default(PENDING_PAYMENT)
-  deliveryOtp      String? // 4-digit, set on funding; buyer only — never expose to seller
-  dispatchProofUrl String?
-  buyerName        String? // filled at Flow B (checkout), unset while still a bare link
-  deliveryAddress  String?
-  buyerPhone       String?
+  id                String       @id @default(cuid())
+  reference         String       @unique // e.g. TRX-89234-NG
+  title             String
+  description       String
+  itemAmount        Decimal      @db.Decimal(12, 2)
+  deliveryFee       Decimal      @db.Decimal(12, 2)
+  escrowFee         Decimal      @db.Decimal(12, 2) // platform revenue, 1.5% to 2.5%
+  feePercentApplied Float        @default(2.0) // snapshot of the % actually used at creation — PlatformConfig changes never retroactively shift an existing order
+  feePayer          FeePayer     @default(BUYER) // who the escrow fee is charged to
+  totalPaid         Decimal      @db.Decimal(12, 2)
+  status            EscrowStatus @default(PENDING_PAYMENT)
+  deliveryOtp       String? // 4-digit, set on funding; buyer only — never expose to seller
+  dispatchProofUrl  String?
+  buyerName         String? // filled at Flow B (checkout), unset while still a bare link
+  deliveryAddress   String?
+  buyerPhone        String?
 
   sellerId String
   seller   User   @relation("SellerTransactions", fields: [sellerId], references: [id])
@@ -168,4 +173,50 @@ model WebhookEvent {
   processedAt DateTime @default(now())
 
   @@map("webhook_events")
+}
+
+// Single-row table of every founder/admin-configurable fee, limit, timer and
+// platform-wide toggle. Loaded through src/lib/config.ts's cached
+// getPlatformConfig() — never hardcode a fee %, cap, limit, timer or SLA
+// string anywhere else in the app.
+model PlatformConfig {
+  id                      String   @id @default("default")
+  platformName            String   @default("TrustPay NG")
+  supportEmail            String   @default("support@trustpay.ng")
+  supportWhatsApp         String   @default("")
+  currencyCode            String   @default("NGN")
+  currencySymbol          String   @default("₦")
+  escrowFeePercent        Float    @default(2.0)
+  minEscrowFeeKobo        Int      @default(10000)
+  maxEscrowFeeKobo        Int      @default(5000000)
+  minOrderAmountKobo      Int      @default(100000)
+  maxOrderAmountKobo      Int      @default(500000000)
+  minWithdrawalKobo       Int      @default(100000)
+  autoReleaseHours        Int      @default(24)
+  payoutSlaHours          Int      @default(2)
+  allowNewSignups         Boolean  @default(true)
+  payoutsEnabled          Boolean  @default(true)
+  requireBankVerification Boolean  @default(true)
+  announcementBanner      String?
+  updatedAt               DateTime @updatedAt
+
+  @@map("platform_config")
+}
+
+// Before/after audit trail for every admin action: config edits, user
+// moderation, dispute resolutions and payout approvals.
+model AdminAuditLog {
+  id            String   @id @default(cuid())
+  adminId       String
+  action        String
+  targetType    String
+  targetId      String?
+  previousValue Json?
+  newValue      Json?
+  notes         String?
+  createdAt     DateTime @default(now())
+
+  @@index([adminId])
+  @@index([targetType, targetId])
+  @@map("admin_audit_logs")
 }

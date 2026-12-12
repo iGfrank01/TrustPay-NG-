@@ -9,7 +9,13 @@ import { SubmitButton } from "@/components/SubmitButton";
 
 const initialState: VerifyOtpState = {};
 
-export function OtpForm({ reference }: { reference: string }) {
+export function OtpForm({
+  reference,
+  autoReleaseHours,
+}: {
+  reference: string;
+  autoReleaseHours: number;
+}) {
   const [state, formAction] = useActionState(
     verifyDeliveryOtpAction,
     initialState
@@ -18,8 +24,8 @@ export function OtpForm({ reference }: { reference: string }) {
   if (state.success) {
     return (
       <p className="rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-700 ring-1 ring-emerald-600/20">
-        Delivery confirmed. The buyer now has 24 hours to inspect the item
-        before funds release automatically.
+        Delivery confirmed. The buyer now has {autoReleaseHours} hours to
+        inspect the item before funds release automatically.
       </p>
     );
   }

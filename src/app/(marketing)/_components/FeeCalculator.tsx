@@ -3,10 +3,10 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { Calculator } from "lucide-react";
-import { calculateFees } from "@/lib/escrow";
+import { calculateFees, type FeeConfig } from "@/lib/escrow";
 import { formatNaira } from "@/lib/money";
 
-export function FeeCalculator() {
+export function FeeCalculator({ feeConfig }: { feeConfig: FeeConfig }) {
   const [itemAmount, setItemAmount] = useState("50000");
   const [deliveryFee, setDeliveryFee] = useState("2000");
   const [feePayer, setFeePayer] = useState<"SELLER" | "BUYER" | "SPLIT">(
@@ -17,8 +17,8 @@ export function FeeCalculator() {
     const item = Number(itemAmount) || 0;
     const delivery = Number(deliveryFee) || 0;
     if (item <= 0) return null;
-    return calculateFees(item, delivery, feePayer);
-  }, [itemAmount, deliveryFee, feePayer]);
+    return calculateFees(item, delivery, feePayer, feeConfig);
+  }, [itemAmount, deliveryFee, feePayer, feeConfig]);
 
   return (
     <section id="calculator" className="bg-slate-50 py-16 sm:py-24">
@@ -32,7 +32,7 @@ export function FeeCalculator() {
             See exactly what you&apos;ll pay or receive
           </h2>
           <p className="mt-2 text-sm text-slate-500">
-            Our escrow fee is just 2% of the item price — try it below.
+            Our escrow fee is just {feeConfig.feePercent}% of the item price — try it below.
           </p>
         </div>
 
@@ -96,7 +96,7 @@ export function FeeCalculator() {
             {fees ? (
               <dl className="mt-3 space-y-2 text-sm">
                 <div className="flex justify-between">
-                  <dt className="text-slate-500">Escrow fee (2%)</dt>
+                  <dt className="text-slate-500">Escrow fee ({feeConfig.feePercent}%)</dt>
                   <dd className="text-slate-900">{formatNaira(fees.escrowFee)}</dd>
                 </div>
                 <div className="flex justify-between border-t border-slate-200 pt-2 text-base font-semibold text-slate-900">

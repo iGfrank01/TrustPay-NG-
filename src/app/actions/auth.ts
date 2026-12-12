@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { createSession, destroySession } from "@/lib/session";
 import { hashPassword, verifyPassword } from "@/lib/password";
+import { getPlatformConfig } from "@/lib/config";
 
 const loginSchema = z.object({
   email: z.string().email("Enter a valid email"),
@@ -52,7 +53,20 @@ export async function loginSellerAction(
     }
     const valid = await verifyPassword(password, user.passwordHash);
     if (!valid) return { error: "Incorrect password" };
+    if (user.isSuspended) {
+      const config = await getPlatformConfig();
+      return {
+        error:
+          user.suspendedReason ??
+          `Your account has been suspended. Contact support at ${config.supportEmail}.`,
+      };
+    }
   } else {
+    const config = await getPlatformConfig();
+    if (!config.allowNewSignups) {
+      return { error: "New sign-ups are temporarily closed. Please check back later." };
+    }
+
     const phoneTaken = await prisma.user.findUnique({ where: { phone } });
     if (phoneTaken) {
       return { error: "That phone number is already registered to another account" };

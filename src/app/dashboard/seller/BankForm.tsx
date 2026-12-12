@@ -19,11 +19,13 @@ export function BankForm({
   accountName,
   walletBalance,
   hasRecipient,
+  payoutSlaHours,
 }: {
   banks: BankListItem[];
   accountName: string | null;
   walletBalance: string;
   hasRecipient: boolean;
+  payoutSlaHours: number;
 }) {
   const [bankState, bankAction] = useActionState(
     setupSellerBankAction,
@@ -83,7 +85,8 @@ export function BankForm({
         )}
         {withdrawState.success && withdrawState.queued && (
           <p className="mb-2 text-sm text-emerald-600">
-            Withdrawal request submitted — payouts process within 2 hours.
+            Withdrawal request submitted — payouts process within{" "}
+            {payoutSlaHours} hour{payoutSlaHours === 1 ? "" : "s"}.
           </p>
         )}
         {withdrawState.success && !withdrawState.queued && (

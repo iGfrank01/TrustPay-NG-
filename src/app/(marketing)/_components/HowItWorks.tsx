@@ -1,27 +1,30 @@
 import { Link2, Lock, PackageCheck } from "lucide-react";
 
-const STEPS = [
-  {
-    icon: Link2,
-    title: "1. Share your escrow link",
-    seller: "Seller: paste the generated link into your WhatsApp or Instagram DM.",
-    buyer: "Buyer: open the link — no app to download, works right in your browser.",
-  },
-  {
-    icon: Lock,
-    title: "2. Buyer pays into escrow",
-    seller: "Seller: you're notified the moment funds land — ship the item now.",
-    buyer: "Buyer: your money is held safely, not sent to the seller yet.",
-  },
-  {
-    icon: PackageCheck,
-    title: "3. Confirm delivery, seller gets paid",
-    seller: "Seller: the moment they confirm, funds hit your wallet instantly — or automatically after 24h if they go quiet.",
-    buyer: "Buyer: inspect the item, then confirm — or report a problem within 24h.",
-  },
-];
+function buildSteps(autoReleaseHours: number) {
+  return [
+    {
+      icon: Link2,
+      title: "1. Share your escrow link",
+      seller: "Seller: paste the generated link into your WhatsApp or Instagram DM.",
+      buyer: "Buyer: open the link — no app to download, works right in your browser.",
+    },
+    {
+      icon: Lock,
+      title: "2. Buyer pays into escrow",
+      seller: "Seller: you're notified the moment funds land — ship the item now.",
+      buyer: "Buyer: your money is held safely, not sent to the seller yet.",
+    },
+    {
+      icon: PackageCheck,
+      title: "3. Confirm delivery, seller gets paid",
+      seller: `Seller: the moment they confirm, funds hit your wallet instantly — or automatically after ${autoReleaseHours}h if they go quiet.`,
+      buyer: `Buyer: inspect the item, then confirm — or report a problem within ${autoReleaseHours}h.`,
+    },
+  ];
+}
 
-export function HowItWorks() {
+export function HowItWorks({ autoReleaseHours }: { autoReleaseHours: number }) {
+  const STEPS = buildSteps(autoReleaseHours);
   return (
     <section id="how-it-works" className="bg-white py-16 sm:py-24">
       <div className="mx-auto max-w-6xl px-4 sm:px-6">

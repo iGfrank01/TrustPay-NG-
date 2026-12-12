@@ -6,7 +6,13 @@ import { SubmitButton } from "@/components/SubmitButton";
 
 const initialState: DisputeState = {};
 
-export function ReportProblemModal({ reference }: { reference: string }) {
+export function ReportProblemModal({
+  reference,
+  platformName,
+}: {
+  reference: string;
+  platformName: string;
+}) {
   const [open, setOpen] = useState(false);
   const [state, formAction] = useActionState(raiseDisputeAction, initialState);
 
@@ -45,7 +51,7 @@ export function ReportProblemModal({ reference }: { reference: string }) {
               </button>
             </div>
             <p className="mt-1 text-sm text-slate-500">
-              This freezes the funds and brings in a TrustPay NG admin to
+              This freezes the funds and brings in a {platformName} admin to
               review before anyone gets paid.
             </p>
 

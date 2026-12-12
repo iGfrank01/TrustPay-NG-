@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { formatNaira } from "@/lib/money";
 import { StatusBadge } from "@/components/StatusBadge";
 import { verifyPaymentOnRedirect } from "@/lib/verify-redirect";
+import { getPlatformConfig } from "@/lib/config";
 import { CheckoutForm } from "./CheckoutForm";
 import { Tracker } from "./Tracker";
 
@@ -24,6 +25,8 @@ export default async function PayPage({
 
   if (!transaction) notFound();
 
+  const config = await getPlatformConfig();
+
   // Paystack redirects the buyer back here (?trxref=...&reference=...) the
   // instant checkout succeeds, often before the webhook arrives — confirm
   // and fund it ourselves rather than leave the buyer stuck on the checkout
@@ -39,7 +42,7 @@ export default async function PayPage({
     <div className="mx-auto w-full max-w-md px-4 py-10">
       <Link href="/" className="mb-6 inline-block">
         {/* eslint-disable-next-line @next/next/no-img-element -- static vector logo, next/image's optimizer rejects SVG */}
-        <img src="/logo.svg" alt="TrustPay NG" width={140} height={36} />
+        <img src="/logo.svg" alt={config.platformName} width={140} height={36} />
       </Link>
 
       <div className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-900/5">
@@ -89,7 +92,8 @@ export default async function PayPage({
 
         <p className="mt-4 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">
           Your money is held securely until you confirm the item arrived as
-          described, or 24 hours after delivery — whichever comes first.
+          described, or {config.autoReleaseHours} hours after delivery —
+          whichever comes first.
         </p>
       </div>
 
@@ -105,6 +109,7 @@ export default async function PayPage({
             status={transaction.status}
             deliveryOtp={transaction.deliveryOtp}
             autoReleaseAt={transaction.autoReleaseAt?.toISOString() ?? null}
+            platformName={config.platformName}
           />
         )}
       </div>

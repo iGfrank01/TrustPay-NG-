@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
+import { getPlatformConfig } from "@/lib/config";
 import { OtpForm } from "./OtpForm";
 
 export default async function VerifyDeliveryPage({
@@ -16,6 +17,8 @@ export default async function VerifyDeliveryPage({
 
   if (!transaction) notFound();
 
+  const config = await getPlatformConfig();
+
   return (
     <div className="mx-auto w-full max-w-sm px-4 py-16">
       <div className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-900/5">
@@ -26,7 +29,10 @@ export default async function VerifyDeliveryPage({
 
         {transaction.status === "DISPATCHED" ? (
           <div className="mt-6">
-            <OtpForm reference={transaction.reference} />
+            <OtpForm
+              reference={transaction.reference}
+              autoReleaseHours={config.autoReleaseHours}
+            />
           </div>
         ) : (
           <p className="mt-6 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-500">

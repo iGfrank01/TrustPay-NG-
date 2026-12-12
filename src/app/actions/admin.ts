@@ -8,9 +8,13 @@ import {
   resolveDisputeForSeller,
   resolveDisputeReleaseToSeller,
   resolveDisputeForBuyer,
+  forceReleaseFunds,
+  forceRefundFunds,
 } from "@/lib/flows";
 import { refundTransaction } from "@/lib/paystack";
 import { nairaToKobo } from "@/lib/money";
+import { getPlatformConfig, revalidatePlatformConfig } from "@/lib/config";
+import { logAdminAction } from "@/lib/audit";
 
 export interface ResolveDisputeState {
   error?: string;
@@ -58,9 +62,18 @@ export async function resolveDisputeForSellerAction(
   }
 
   try {
-    await prisma.$transaction((tx) =>
-      resolveDisputeForSeller(tx, transaction, adminNotes)
-    );
+    await prisma.$transaction(async (tx) => {
+      await resolveDisputeForSeller(tx, transaction, adminNotes);
+      await logAdminAction(tx, {
+        adminId: admin.id,
+        action: "RESOLVE_DISPUTE_POD_PROTECTION",
+        targetType: "EscrowTransaction",
+        targetId: transaction.id,
+        previousValue: { status: transaction.status },
+        newValue: { status: "COMPLETED" },
+        notes: adminNotes,
+      });
+    });
   } catch (err) {
     return {
       error: err instanceof Error ? err.message : "Could not resolve dispute",
@@ -98,9 +111,18 @@ export async function resolveDisputeReleaseToSellerAction(
   if (!transaction) return { error: "Order not found" };
 
   try {
-    await prisma.$transaction((tx) =>
-      resolveDisputeReleaseToSeller(tx, transaction, adminNotes)
-    );
+    await prisma.$transaction(async (tx) => {
+      await resolveDisputeReleaseToSeller(tx, transaction, adminNotes);
+      await logAdminAction(tx, {
+        adminId: admin.id,
+        action: "RESOLVE_DISPUTE_RELEASE_TO_SELLER",
+        targetType: "EscrowTransaction",
+        targetId: transaction.id,
+        previousValue: { status: transaction.status },
+        newValue: { status: "COMPLETED" },
+        notes: adminNotes,
+      });
+    });
   } catch (err) {
     return {
       error: err instanceof Error ? err.message : "Could not resolve dispute",
@@ -131,9 +153,19 @@ export async function markPayoutPaidAction(
   if (!payout) return { error: "Payout request not found" };
   if (payout.status === "PAID") return { success: true };
 
-  await prisma.payoutRequest.update({
-    where: { id },
-    data: { status: "PAID", paidAt: new Date() },
+  await prisma.$transaction(async (tx) => {
+    await tx.payoutRequest.update({
+      where: { id },
+      data: { status: "PAID", paidAt: new Date() },
+    });
+    await logAdminAction(tx, {
+      adminId: admin.id,
+      action: "MARK_PAYOUT_PAID",
+      targetType: "PayoutRequest",
+      targetId: id,
+      previousValue: { status: "PENDING_MANUAL" },
+      newValue: { status: "PAID" },
+    });
   });
 
   revalidatePath("/dashboard/admin");
@@ -169,9 +201,18 @@ export async function resolveDisputeForBuyerAction(
   }
 
   try {
-    await prisma.$transaction((tx) =>
-      resolveDisputeForBuyer(tx, transaction, adminNotes)
-    );
+    await prisma.$transaction(async (tx) => {
+      await resolveDisputeForBuyer(tx, transaction, adminNotes);
+      await logAdminAction(tx, {
+        adminId: admin.id,
+        action: "RESOLVE_DISPUTE_REFUND_BUYER",
+        targetType: "EscrowTransaction",
+        targetId: transaction.id,
+        previousValue: { status: transaction.status },
+        newValue: { status: "REFUNDED" },
+        notes: adminNotes,
+      });
+    });
   } catch (err) {
     return {
       error: err instanceof Error ? err.message : "Could not resolve dispute",
@@ -179,5 +220,381 @@ export async function resolveDisputeForBuyerAction(
   }
 
   revalidatePath("/dashboard/admin");
+  return { success: true };
+}
+
+// ---------------------------------------------------------------------------
+// Tab 3 — All Transactions: manual overrides for stuck orders
+// ---------------------------------------------------------------------------
+
+const overrideSchema = z.object({
+  reference: z.string(),
+  adminNotes: z.string().min(3, "Add a short note explaining the override"),
+});
+
+export interface OverrideState {
+  error?: string;
+  success?: boolean;
+}
+
+export async function forceReleaseAction(
+  _prevState: OverrideState,
+  formData: FormData
+): Promise<OverrideState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+
+  const parsed = overrideSchema.safeParse({
+    reference: formData.get("reference"),
+    adminNotes: formData.get("adminNotes"),
+  });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+  const { reference, adminNotes } = parsed.data;
+
+  const transaction = await prisma.escrowTransaction.findUnique({ where: { reference } });
+  if (!transaction) return { error: "Order not found" };
+
+  try {
+    await prisma.$transaction(async (tx) => {
+      await forceReleaseFunds(tx, transaction, adminNotes);
+      await logAdminAction(tx, {
+        adminId: admin.id,
+        action: "FORCE_RELEASE",
+        targetType: "EscrowTransaction",
+        targetId: transaction.id,
+        previousValue: { status: transaction.status },
+        newValue: { status: "COMPLETED" },
+        notes: adminNotes,
+      });
+    });
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Could not force-release" };
+  }
+
+  revalidatePath("/dashboard/admin");
+  return { success: true };
+}
+
+export async function forceRefundAction(
+  _prevState: OverrideState,
+  formData: FormData
+): Promise<OverrideState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+
+  const parsed = overrideSchema.safeParse({
+    reference: formData.get("reference"),
+    adminNotes: formData.get("adminNotes"),
+  });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+  const { reference, adminNotes } = parsed.data;
+
+  const transaction = await prisma.escrowTransaction.findUnique({ where: { reference } });
+  if (!transaction) return { error: "Order not found" };
+
+  try {
+    await refundTransaction(reference);
+  } catch (err) {
+    console.error("[forceRefundAction] Paystack refund failed", err);
+  }
+
+  try {
+    await prisma.$transaction(async (tx) => {
+      await forceRefundFunds(tx, transaction, adminNotes);
+      await logAdminAction(tx, {
+        adminId: admin.id,
+        action: "FORCE_REFUND",
+        targetType: "EscrowTransaction",
+        targetId: transaction.id,
+        previousValue: { status: transaction.status },
+        newValue: { status: "REFUNDED" },
+        notes: adminNotes,
+      });
+    });
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Could not force-refund" };
+  }
+
+  revalidatePath("/dashboard/admin");
+  return { success: true };
+}
+
+// ---------------------------------------------------------------------------
+// Tab 2 — Users & Controls
+// ---------------------------------------------------------------------------
+
+export interface UserActionState {
+  error?: string;
+  success?: boolean;
+}
+
+const userIdSchema = z.object({ userId: z.string().min(1) });
+
+export async function verifyVendorAction(
+  _prevState: UserActionState,
+  formData: FormData
+): Promise<UserActionState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+
+  const parsed = userIdSchema.safeParse({ userId: formData.get("userId") });
+  if (!parsed.success) return { error: "Invalid user" };
+
+  const target = await prisma.user.findUnique({ where: { id: parsed.data.userId } });
+  if (!target) return { error: "User not found" };
+
+  const nextVerified = !target.isVerifiedVendor;
+
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: target.id },
+      data: { isVerifiedVendor: nextVerified },
+    });
+    await logAdminAction(tx, {
+      adminId: admin.id,
+      action: nextVerified ? "VERIFY_VENDOR" : "UNVERIFY_VENDOR",
+      targetType: "User",
+      targetId: target.id,
+      previousValue: { isVerifiedVendor: target.isVerifiedVendor },
+      newValue: { isVerifiedVendor: nextVerified },
+    });
+  });
+
+  revalidatePath("/dashboard/admin");
+  return { success: true };
+}
+
+const customFeeSchema = z.object({
+  userId: z.string().min(1),
+  customFeePercent: z.string(),
+});
+
+/** Sets (or, with an empty value, clears) a seller's VIP/partner fee override. */
+export async function setCustomFeeAction(
+  _prevState: UserActionState,
+  formData: FormData
+): Promise<UserActionState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+
+  const parsed = customFeeSchema.safeParse({
+    userId: formData.get("userId"),
+    customFeePercent: formData.get("customFeePercent"),
+  });
+  if (!parsed.success) return { error: "Invalid input" };
+
+  const target = await prisma.user.findUnique({ where: { id: parsed.data.userId } });
+  if (!target) return { error: "User not found" };
+
+  const raw = parsed.data.customFeePercent.trim();
+  let nextValue: number | null = null;
+  if (raw !== "") {
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num < 0 || num > 100) {
+      return { error: "Enter a fee percent between 0 and 100, or leave blank to clear" };
+    }
+    nextValue = num;
+  }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: target.id },
+      data: { customFeePercent: nextValue },
+    });
+    await logAdminAction(tx, {
+      adminId: admin.id,
+      action: "SET_CUSTOM_FEE",
+      targetType: "User",
+      targetId: target.id,
+      previousValue: { customFeePercent: target.customFeePercent },
+      newValue: { customFeePercent: nextValue },
+    });
+  });
+
+  revalidatePath("/dashboard/admin");
+  return { success: true };
+}
+
+const suspendSchema = z.object({
+  userId: z.string().min(1),
+  reason: z.string().optional(),
+});
+
+export async function suspendUserAction(
+  _prevState: UserActionState,
+  formData: FormData
+): Promise<UserActionState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+
+  const parsed = suspendSchema.safeParse({
+    userId: formData.get("userId"),
+    reason: formData.get("reason") || undefined,
+  });
+  if (!parsed.success) return { error: "Invalid input" };
+
+  const target = await prisma.user.findUnique({ where: { id: parsed.data.userId } });
+  if (!target) return { error: "User not found" };
+
+  const reason = parsed.data.reason || "Suspended by admin";
+
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: target.id },
+      data: { isSuspended: true, suspendedReason: reason },
+    });
+    await logAdminAction(tx, {
+      adminId: admin.id,
+      action: "SUSPEND_USER",
+      targetType: "User",
+      targetId: target.id,
+      previousValue: { isSuspended: target.isSuspended },
+      newValue: { isSuspended: true, suspendedReason: reason },
+      notes: reason,
+    });
+  });
+
+  revalidatePath("/dashboard/admin");
+  return { success: true };
+}
+
+export async function unsuspendUserAction(
+  _prevState: UserActionState,
+  formData: FormData
+): Promise<UserActionState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+
+  const parsed = userIdSchema.safeParse({ userId: formData.get("userId") });
+  if (!parsed.success) return { error: "Invalid user" };
+
+  const target = await prisma.user.findUnique({ where: { id: parsed.data.userId } });
+  if (!target) return { error: "User not found" };
+
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: target.id },
+      data: { isSuspended: false, suspendedReason: null },
+    });
+    await logAdminAction(tx, {
+      adminId: admin.id,
+      action: "UNSUSPEND_USER",
+      targetType: "User",
+      targetId: target.id,
+      previousValue: { isSuspended: true },
+      newValue: { isSuspended: false },
+    });
+  });
+
+  revalidatePath("/dashboard/admin");
+  return { success: true };
+}
+
+// ---------------------------------------------------------------------------
+// Tab 4 — Platform & Fee Config
+// ---------------------------------------------------------------------------
+
+export interface ConfigState {
+  error?: string;
+  success?: boolean;
+}
+
+const configSchema = z.object({
+  platformName: z.string().min(1, "Platform name is required"),
+  supportEmail: z.string().email("Enter a valid support email"),
+  supportWhatsApp: z.string().optional().default(""),
+  escrowFeePercent: z.coerce.number().min(0).max(100),
+  minEscrowFeeKobo: z.coerce.number().int().min(0),
+  maxEscrowFeeKobo: z.coerce.number().int().min(0),
+  minOrderAmountKobo: z.coerce.number().int().min(0),
+  maxOrderAmountKobo: z.coerce.number().int().min(0),
+  minWithdrawalKobo: z.coerce.number().int().min(0),
+  autoReleaseHours: z.coerce.number().int().min(1),
+  payoutSlaHours: z.coerce.number().int().min(1),
+  allowNewSignups: z.coerce.boolean(),
+  payoutsEnabled: z.coerce.boolean(),
+  requireBankVerification: z.coerce.boolean(),
+  announcementBanner: z.string().optional().default(""),
+});
+
+export async function updatePlatformConfigAction(
+  _prevState: ConfigState,
+  formData: FormData
+): Promise<ConfigState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+
+  const parsed = configSchema.safeParse({
+    platformName: formData.get("platformName"),
+    supportEmail: formData.get("supportEmail"),
+    supportWhatsApp: formData.get("supportWhatsApp") ?? "",
+    escrowFeePercent: formData.get("escrowFeePercent"),
+    minEscrowFeeKobo: formData.get("minEscrowFeeKobo"),
+    maxEscrowFeeKobo: formData.get("maxEscrowFeeKobo"),
+    minOrderAmountKobo: formData.get("minOrderAmountKobo"),
+    maxOrderAmountKobo: formData.get("maxOrderAmountKobo"),
+    minWithdrawalKobo: formData.get("minWithdrawalKobo"),
+    autoReleaseHours: formData.get("autoReleaseHours"),
+    payoutSlaHours: formData.get("payoutSlaHours"),
+    allowNewSignups: formData.get("allowNewSignups") === "on",
+    payoutsEnabled: formData.get("payoutsEnabled") === "on",
+    requireBankVerification: formData.get("requireBankVerification") === "on",
+    announcementBanner: formData.get("announcementBanner") ?? "",
+  });
+
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+
+  if (parsed.data.minEscrowFeeKobo > parsed.data.maxEscrowFeeKobo) {
+    return { error: "Min fee cap cannot exceed the max fee cap" };
+  }
+  if (parsed.data.minOrderAmountKobo > parsed.data.maxOrderAmountKobo) {
+    return { error: "Min order amount cannot exceed the max order amount" };
+  }
+
+  const before = await getPlatformConfig();
+
+  const { announcementBanner, ...rest } = parsed.data;
+
+  await prisma.$transaction(async (tx) => {
+    await tx.platformConfig.upsert({
+      where: { id: "default" },
+      create: { id: "default", ...rest, announcementBanner: announcementBanner || null },
+      update: { ...rest, announcementBanner: announcementBanner || null },
+    });
+    await logAdminAction(tx, {
+      adminId: admin.id,
+      action: "UPDATE_PLATFORM_CONFIG",
+      targetType: "PlatformConfig",
+      targetId: "default",
+      previousValue: {
+        platformName: before.platformName,
+        supportEmail: before.supportEmail,
+        supportWhatsApp: before.supportWhatsApp,
+        escrowFeePercent: before.escrowFeePercent,
+        minEscrowFeeKobo: before.minEscrowFeeKobo,
+        maxEscrowFeeKobo: before.maxEscrowFeeKobo,
+        minOrderAmountKobo: before.minOrderAmountKobo,
+        maxOrderAmountKobo: before.maxOrderAmountKobo,
+        minWithdrawalKobo: before.minWithdrawalKobo,
+        autoReleaseHours: before.autoReleaseHours,
+        payoutSlaHours: before.payoutSlaHours,
+        allowNewSignups: before.allowNewSignups,
+        payoutsEnabled: before.payoutsEnabled,
+        requireBankVerification: before.requireBankVerification,
+        announcementBanner: before.announcementBanner,
+      },
+      newValue: { ...rest, announcementBanner: announcementBanner || null },
+    });
+  });
+
+  revalidatePlatformConfig();
+  revalidatePath("/dashboard/admin");
+  revalidatePath("/");
   return { success: true };
 }

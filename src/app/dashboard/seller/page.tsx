@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { logoutAction } from "@/app/actions/auth";
 import { listBanks, type BankListItem } from "@/lib/paystack";
 import { formatNaira } from "@/lib/money";
+import { getPlatformConfig, resolveSellerFeePercent } from "@/lib/config";
 import { StatusBadge } from "@/components/StatusBadge";
 import { CreateLinkForm } from "./CreateLinkForm";
 import { DispatchForm } from "./DispatchForm";
@@ -13,6 +14,13 @@ import { BankForm } from "./BankForm";
 export default async function SellerDashboardPage() {
   const seller = await getCurrentSeller();
   if (!seller) redirect("/login");
+
+  const config = await getPlatformConfig();
+  const feeConfig = {
+    feePercent: resolveSellerFeePercent(seller, config),
+    minFeeKobo: config.minEscrowFeeKobo,
+    maxFeeKobo: config.maxEscrowFeeKobo,
+  };
 
   const orders = await prisma.escrowTransaction.findMany({
     where: { sellerId: seller.id },
@@ -30,7 +38,7 @@ export default async function SellerDashboardPage() {
     <div className="mx-auto w-full max-w-3xl px-4 py-10">
       <Link href="/" className="inline-block">
         {/* eslint-disable-next-line @next/next/no-img-element -- static vector logo, next/image's optimizer rejects SVG */}
-        <img src="/logo.svg" alt="TrustPay NG" width={140} height={36} />
+        <img src="/logo.svg" alt={config.platformName} width={140} height={36} />
       </Link>
 
       <div className="mt-8 flex items-center justify-between">
@@ -53,7 +61,7 @@ export default async function SellerDashboardPage() {
             New Escrow Link
           </h2>
           <div className="mt-4">
-            <CreateLinkForm />
+            <CreateLinkForm feeConfig={feeConfig} />
           </div>
         </section>
 
@@ -65,6 +73,7 @@ export default async function SellerDashboardPage() {
               accountName={seller.accountName}
               walletBalance={seller.walletBalance.toString()}
               hasRecipient={Boolean(seller.paystackRecipientCode)}
+              payoutSlaHours={config.payoutSlaHours}
             />
           </div>
         </section>
