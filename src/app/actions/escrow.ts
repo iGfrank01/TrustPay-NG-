@@ -11,6 +11,7 @@ import { generateReference } from "@/lib/reference";
 import { nairaToKobo, koboToNaira, formatNaira } from "@/lib/money";
 import { getPlatformConfig, resolveSellerFeePercent } from "@/lib/config";
 import { saveDispatchProof, saveDisputeEvidence } from "@/lib/upload";
+import { getAppOrigin } from "@/lib/url";
 import { hashPassword, verifyPassword } from "@/lib/password";
 import { generateWithdrawalOtp } from "@/lib/otp";
 import {
@@ -188,19 +189,36 @@ export async function initializeEscrowPaymentAction(
   // synthesize one from the phone number purely as a Paystack-side key.
   const syntheticEmail = `${transaction.buyerPhone}@buyer.trustpay.ng`;
 
+  // A fresh, unique reference per checkout *attempt*: Paystack rejects a
+  // reused reference with "Duplicate Transaction Reference" if the buyer
+  // closes the checkout window and retries on the same order, since
+  // transaction.reference never changes across attempts.
+  const paystackReference = `${transaction.reference}-${Date.now().toString(36)}`;
+  await prisma.escrowTransaction.update({
+    where: { reference: transaction.reference },
+    data: { paystackReference },
+  });
+
+  const appOrigin = await getAppOrigin();
+
   let authorizationUrl: string;
   try {
     const init = await initializeTransaction({
       email: syntheticEmail,
       amountKobo: nairaToKobo(transaction.totalPaid),
-      reference: transaction.reference,
-      callbackUrl: `${process.env.NEXT_PUBLIC_APP_URL}/pay/${transaction.reference}`,
+      reference: paystackReference,
+      callbackUrl: `${appOrigin}/pay/${transaction.reference}`,
       metadata: { reference: transaction.reference },
     });
     authorizationUrl = init.authorization_url;
   } catch (err) {
     console.error("[initializeEscrowPaymentAction] Paystack error", err);
-    return { error: "Could not start payment. Please try again shortly." };
+    return {
+      error:
+        err instanceof Error && err.message
+          ? err.message
+          : "Could not start payment. Please try again shortly.",
+    };
   }
 
   redirect(authorizationUrl);

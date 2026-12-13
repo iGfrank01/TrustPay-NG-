@@ -79,7 +79,8 @@ model User {
 
 model EscrowTransaction {
   id                String       @id @default(cuid())
-  reference         String       @unique // e.g. TRX-89234-NG
+  reference         String       @unique // e.g. TRX-89234-NG — stable, shown to buyer/seller, never sent to Paystack
+  paystackReference String?      @unique // unique per checkout attempt (reference-<timestamp>), since Paystack rejects a reused reference on retry
   title             String
   description       String
   itemAmount        Decimal      @db.Decimal(12, 2)

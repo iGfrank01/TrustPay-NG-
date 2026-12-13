@@ -75,13 +75,17 @@ async function processEvent(
 
   const { reference, amount } = payload.data;
 
-  const transaction = await prisma.escrowTransaction.findUnique({
-    where: { reference },
+  // `reference` here is the per-attempt Paystack reference (see
+  // initializeEscrowPaymentAction), not our stable internal one — match on
+  // either, so older pre-migration orders (which used the internal
+  // reference directly) still resolve too.
+  const transaction = await prisma.escrowTransaction.findFirst({
+    where: { OR: [{ paystackReference: reference }, { reference }] },
     include: { seller: true },
   });
 
   if (!transaction) {
-    throw new Error(`Escrow transaction not found for reference ${reference}`);
+    throw new Error(`Escrow transaction not found for Paystack reference ${reference}`);
   }
 
   if (transaction.status !== "PENDING_PAYMENT") {
@@ -115,7 +119,9 @@ async function processEvent(
   });
 
   const config = await getPlatformConfig();
-  const trackingUrl = `${process.env.NEXT_PUBLIC_APP_URL}/pay/${reference}`;
+  // Always the stable internal reference here, never the per-attempt
+  // Paystack one above — this is what `/pay/[reference]` actually expects.
+  const trackingUrl = `${process.env.NEXT_PUBLIC_APP_URL}/pay/${transaction.reference}`;
   const amountFormatted = formatNaira(transaction.totalPaid);
 
   // buyerPhone/deliveryOtp are always set by the time a transaction is
@@ -124,7 +130,7 @@ async function processEvent(
   await sendDeliveryOtpToBuyer({
     buyerPhone: funded.buyerPhone!,
     otp: funded.deliveryOtp!,
-    reference,
+    reference: transaction.reference,
     itemTitle: transaction.title,
     amountFormatted,
     platformName: config.platformName,
@@ -133,7 +139,7 @@ async function processEvent(
   await alertSellerOrderFunded({
     sellerEmail: transaction.seller.email,
     sellerPhone: transaction.seller.phone,
-    reference,
+    reference: transaction.reference,
     itemTitle: transaction.title,
     amountFormatted,
     platformName: config.platformName,

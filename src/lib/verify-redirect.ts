@@ -32,7 +32,10 @@ export async function verifyPaymentOnRedirect(
 
   let verified;
   try {
-    verified = await verifyTransaction(transaction.reference);
+    // Paystack only knows this payment by the per-attempt reference we gave
+    // it at checkout (see initializeEscrowPaymentAction) — fall back to the
+    // internal reference for any order that predates that field.
+    verified = await verifyTransaction(transaction.paystackReference ?? transaction.reference);
   } catch (err) {
     console.error("[verifyPaymentOnRedirect] Paystack verify failed", err);
     return transaction;
