@@ -163,20 +163,12 @@ export function OrderCard({
                 : "View Receipt & Timeline"}
           </button>
           {order.status === "COMPLETED" && (
-            <a
-              href={waShareLink(
-                `✅ Escrow Completed — ${platformName}\nItem: ${order.title}\nReference: ${order.reference}\nAmount: ${formatNaira(order.totalPaid)}${
-                  order.completedAt
-                    ? `\nCompleted: ${new Date(order.completedAt).toLocaleString("en-NG")}`
-                    : ""
-                }\nFunds have been released. Thank you for using ${platformName}!`
-              )}
-              target="_blank"
-              rel="noreferrer"
+            <Link
+              href={`/pay/${order.reference}`}
               className="block text-center text-xs text-emerald-700 underline"
             >
-              Share Escrow Receipt on WhatsApp
-            </a>
+              View Official Receipt
+            </Link>
           )}
           {expanded && (
             <div className="space-y-1.5 rounded-lg bg-slate-50 p-3 text-xs text-slate-600">

@@ -26,6 +26,7 @@ import {
   alertSellerOrderFunded,
   alertBuyerOrderDispatched,
   alertSellerFundsReleased,
+  alertBuyerFundsReleased,
   sendWithdrawalOtp,
 } from "@/lib/notify";
 import {
@@ -286,9 +287,12 @@ export async function markDispatchedAction(
   const reference = formData.get("reference");
   const file = formData.get("proof");
 
+  const DISPATCH_PROOF_REQUIRED_ERROR =
+    "Dispatch proof is required. Please upload a photo of the packaged item, rider, or courier waybill before marking as dispatched.";
+
   if (typeof reference !== "string") return { error: "Missing order reference" };
   if (!(file instanceof File) || file.size === 0) {
-    return { error: "Attach a photo or video of the packaged item" };
+    return { error: DISPATCH_PROOF_REQUIRED_ERROR };
   }
 
   const transaction = await prisma.escrowTransaction.findUnique({
@@ -305,6 +309,9 @@ export async function markDispatchedAction(
     dispatchProofUrl = await saveDispatchProof(file, reference);
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Upload failed" };
+  }
+  if (!dispatchProofUrl) {
+    return { error: DISPATCH_PROOF_REQUIRED_ERROR };
   }
 
   await prisma.$transaction((tx) =>
@@ -391,16 +398,29 @@ export async function confirmAndReleaseAction(
   const config = await getPlatformConfig();
   const { sellerShare } = splitFee(transaction.escrowFee, transaction.feePayer);
   const payout = transaction.itemAmount.add(transaction.deliveryFee).sub(sellerShare);
+  const trackingUrl = `${await getAppOrigin()}/pay/${transaction.reference}`;
 
-  await alertSellerFundsReleased({
-    sellerEmail: transaction.seller.email,
-    sellerPhone: transaction.seller.phone,
-    reference: transaction.reference,
-    itemTitle: transaction.title,
-    payoutFormatted: formatNaira(payout),
-    platformName: config.platformName,
-    trackingUrl: `${process.env.NEXT_PUBLIC_APP_URL}/pay/${transaction.reference}`,
-  });
+  await Promise.all([
+    alertSellerFundsReleased({
+      sellerEmail: transaction.seller.email,
+      sellerPhone: transaction.seller.phone,
+      reference: transaction.reference,
+      itemTitle: transaction.title,
+      payoutFormatted: formatNaira(payout),
+      platformName: config.platformName,
+      trackingUrl,
+    }),
+    transaction.buyerPhone
+      ? alertBuyerFundsReleased({
+          buyerPhone: transaction.buyerPhone,
+          reference: transaction.reference,
+          itemTitle: transaction.title,
+          amountFormatted: formatNaira(transaction.totalPaid),
+          platformName: config.platformName,
+          trackingUrl,
+        })
+      : Promise.resolve(),
+  ]);
 
   revalidatePath(`/pay/${reference}`);
   return {};

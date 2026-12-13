@@ -4,7 +4,8 @@ import { releaseFunds, EscrowFlowError } from "@/lib/flows";
 import { splitFee } from "@/lib/escrow";
 import { formatNaira } from "@/lib/money";
 import { getPlatformConfig } from "@/lib/config";
-import { alertSellerFundsReleased } from "@/lib/notify";
+import { alertSellerFundsReleased, alertBuyerFundsReleased } from "@/lib/notify";
+import { getAppOrigin } from "@/lib/url";
 
 /**
  * Flow D's 24h auto-release: finds every DELIVERED_PENDING order whose
@@ -31,6 +32,7 @@ async function runAutoRelease(authHeader: string | null) {
   });
 
   const config = await getPlatformConfig();
+  const appOrigin = await getAppOrigin();
   const released: string[] = [];
   const failed: { reference: string; error: string }[] = [];
 
@@ -40,15 +42,28 @@ async function runAutoRelease(authHeader: string | null) {
 
       const { sellerShare } = splitFee(transaction.escrowFee, transaction.feePayer);
       const payout = transaction.itemAmount.add(transaction.deliveryFee).sub(sellerShare);
-      await alertSellerFundsReleased({
-        sellerEmail: transaction.seller.email,
-        sellerPhone: transaction.seller.phone,
-        reference: transaction.reference,
-        itemTitle: transaction.title,
-        payoutFormatted: formatNaira(payout),
-        platformName: config.platformName,
-        trackingUrl: `${process.env.NEXT_PUBLIC_APP_URL}/pay/${transaction.reference}`,
-      });
+      const trackingUrl = `${appOrigin}/pay/${transaction.reference}`;
+      await Promise.all([
+        alertSellerFundsReleased({
+          sellerEmail: transaction.seller.email,
+          sellerPhone: transaction.seller.phone,
+          reference: transaction.reference,
+          itemTitle: transaction.title,
+          payoutFormatted: formatNaira(payout),
+          platformName: config.platformName,
+          trackingUrl,
+        }),
+        transaction.buyerPhone
+          ? alertBuyerFundsReleased({
+              buyerPhone: transaction.buyerPhone,
+              reference: transaction.reference,
+              itemTitle: transaction.title,
+              amountFormatted: formatNaira(transaction.totalPaid),
+              platformName: config.platformName,
+              trackingUrl,
+            })
+          : Promise.resolve(),
+      ]);
 
       released.push(transaction.reference);
     } catch (err) {

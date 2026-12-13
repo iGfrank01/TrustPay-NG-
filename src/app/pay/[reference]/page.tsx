@@ -1,10 +1,13 @@
 import { notFound } from "next/navigation";
-import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { formatNaira } from "@/lib/money";
+import { splitFee } from "@/lib/escrow";
 import { StatusBadge } from "@/components/StatusBadge";
 import { verifyPaymentOnRedirect } from "@/lib/verify-redirect";
 import { getPlatformConfig } from "@/lib/config";
+import { getAppOrigin } from "@/lib/url";
+import { OrderPageHeader } from "@/components/OrderPageHeader";
+import { OrderPageFooterActions } from "@/components/OrderPageFooterActions";
 import { CheckoutForm } from "./CheckoutForm";
 import { Tracker } from "./Tracker";
 import { SellerTrustBadge } from "./SellerTrustBadge";
@@ -38,22 +41,24 @@ export default async function PayPage({
 
   const totalDue = transaction.itemAmount.add(transaction.deliveryFee);
 
-  const [completedCount, disputeCount] = await Promise.all([
+  const [completedCount, disputeCount, appOrigin] = await Promise.all([
     prisma.escrowTransaction.count({
       where: { sellerId: transaction.seller.id, status: "COMPLETED" },
     }),
     prisma.dispute.count({
       where: { transaction: { sellerId: transaction.seller.id } },
     }),
+    getAppOrigin(),
   ]);
 
-  return (
-    <div className="mx-auto w-full max-w-md px-4 py-10">
-      <Link href="/" className="mb-6 inline-block">
-        {/* eslint-disable-next-line @next/next/no-img-element -- static vector logo, next/image's optimizer rejects SVG */}
-        <img src="/logo.svg" alt={config.platformName} width={140} height={36} />
-      </Link>
+  const { sellerShare } = splitFee(transaction.escrowFee, transaction.feePayer);
+  const payout = transaction.itemAmount.add(transaction.deliveryFee).sub(sellerShare);
 
+  return (
+    <div className="mx-auto w-full max-w-md pb-10">
+      <OrderPageHeader platformName={config.platformName} />
+
+      <div className="px-4 py-6">
       <div className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-900/5">
         <div className="flex items-start justify-between">
           <div>
@@ -133,8 +138,15 @@ export default async function PayPage({
             supportEmail={config.supportEmail}
             totalPaid={transaction.totalPaid.toString()}
             completedAt={transaction.completedAt?.toISOString() ?? null}
+            buyerName={transaction.buyerName ?? "Buyer"}
+            escrowFee={transaction.escrowFee.toString()}
+            payout={payout.toString()}
+            receiptUrl={`${appOrigin}/pay/${transaction.reference}`}
           />
         )}
+      </div>
+
+      <OrderPageFooterActions reference={transaction.reference} variant="pay" />
       </div>
     </div>
   );

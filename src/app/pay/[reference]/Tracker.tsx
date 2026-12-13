@@ -7,9 +7,9 @@ import { confirmAndReleaseAction, type ReleaseState } from "@/app/actions/escrow
 import { SubmitButton } from "@/components/SubmitButton";
 import { WarningNotice } from "@/components/WarningNotice";
 import { ESCROW_STEPS, STATUS_LABEL } from "@/lib/status";
-import { formatNaira } from "@/lib/money";
-import { waLink, waShareLink } from "@/lib/whatsapp";
+import { waLink } from "@/lib/whatsapp";
 import { ReportProblemModal } from "./ReportProblemModal";
+import { OfficialReceipt } from "./OfficialReceipt";
 
 const initialState: ReleaseState = {};
 
@@ -54,6 +54,10 @@ export function Tracker({
   supportEmail,
   totalPaid,
   completedAt,
+  buyerName,
+  escrowFee,
+  payout,
+  receiptUrl,
 }: {
   reference: string;
   status: EscrowStatus;
@@ -67,6 +71,10 @@ export function Tracker({
   supportEmail: string;
   totalPaid: string;
   completedAt: string | null;
+  buyerName: string;
+  escrowFee: string;
+  payout: string;
+  receiptUrl: string;
 }) {
   const [state, formAction] = useActionState(
     confirmAndReleaseAction,
@@ -90,12 +98,6 @@ export function Tracker({
     : `mailto:${supportEmail}?subject=${encodeURIComponent(
         `Help with ${platformName} order ${reference}`
       )}`;
-
-  const receiptShareUrl = waShareLink(
-    `✅ Escrow Completed — ${platformName}\nItem: ${title}\nReference: ${reference}\nAmount: ${formatNaira(totalPaid)}${
-      completedAt ? `\nCompleted: ${new Date(completedAt).toLocaleString("en-NG")}` : ""
-    }\nFunds have been released. Thank you for using ${platformName}!`
-  );
 
   return (
     <div className="space-y-6">
@@ -125,13 +127,24 @@ export function Tracker({
         {STATUS_LABEL[status]}
       </p>
 
-      {(status === "FUNDED" || status === "DISPATCHED") && deliveryOtp && (
-        <div className="rounded-xl bg-amber-50 p-4 text-center ring-1 ring-amber-600/20">
-          <p className="text-xs text-amber-700">
-            Give this code to the rider only when your item arrives
+      {status === "FUNDED" && (
+        <div className="rounded-xl bg-slate-50 p-4 text-center ring-1 ring-slate-200">
+          <p className="text-xs text-slate-500">
+            Seller is preparing your order. Your secret 4-digit delivery code
+            will unlock here as soon as the seller uploads dispatch proof.
           </p>
+        </div>
+      )}
+
+      {status === "DISPATCHED" && deliveryOtp && (
+        <div className="rounded-xl bg-amber-50 p-4 text-center ring-1 ring-amber-600/20">
           <p className="mt-1 text-2xl font-bold tracking-widest text-amber-900">
             {deliveryOtp}
+          </p>
+          <p className="mt-2 text-xs text-amber-700">
+            Inspect your item when it arrives. Only share this code with the
+            rider/seller once satisfied — entering this code releases your
+            payment permanently.
           </p>
         </div>
       )}
@@ -212,19 +225,23 @@ export function Tracker({
       )}
 
       {status === "COMPLETED" && (
-        <div className="space-y-2">
+        <div className="space-y-3">
           <p className="text-center text-sm text-emerald-700">
             Delivery confirmed — funds released to the seller. Thank you for
             using {platformName}.
           </p>
-          <a
-            href={receiptShareUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="block rounded-lg bg-emerald-50 px-4 py-2.5 text-center text-sm font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-600/20 hover:bg-emerald-100"
-          >
-            Share Escrow Receipt on WhatsApp
-          </a>
+          <OfficialReceipt
+            reference={reference}
+            title={title}
+            sellerName={sellerName}
+            buyerName={buyerName}
+            totalPaid={totalPaid}
+            escrowFee={escrowFee}
+            payout={payout}
+            completedAt={completedAt}
+            platformName={platformName}
+            receiptUrl={receiptUrl}
+          />
         </div>
       )}
 

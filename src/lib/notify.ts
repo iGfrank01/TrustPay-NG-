@@ -134,6 +134,17 @@ export async function alertSellerFundsReleased(
   }
 }
 
+/** Flow D: tell the buyer their payment has been released to the seller — SMS/WhatsApp only (buyers have no email on file). */
+export async function alertBuyerFundsReleased(
+  params: OrderNotifyBase & { buyerPhone: string; amountFormatted: string }
+): Promise<void> {
+  const text = `${params.platformName}: Delivery confirmed. ${params.amountFormatted} has been released to the seller for "${params.itemTitle}" (${params.reference}). Your official receipt: ${params.trackingUrl}`;
+  const sent = await sendSms({ to: params.buyerPhone, text, platformName: params.platformName });
+  if (!sent) {
+    console.log(`[notify] funds released, notify buyer ${params.buyerPhone}: ${params.reference}`);
+  }
+}
+
 /** Second factor before a bank withdrawal is processed — email first, SMS fallback. */
 export async function sendWithdrawalOtp(params: {
   email: string;
