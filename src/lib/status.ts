@@ -29,3 +29,21 @@ export const ESCROW_STEPS: EscrowStatus[] = [
   "DELIVERED_PENDING",
   "COMPLETED",
 ];
+
+export const DISPUTE_REASONS = [
+  "DAMAGED",
+  "WRONG_ITEM",
+  "NEVER_DELIVERED",
+  "INCOMPLETE_ORDER",
+  "OTHER",
+] as const;
+
+export type DisputeReason = (typeof DISPUTE_REASONS)[number];
+
+export const DISPUTE_REASON_LABEL: Record<DisputeReason, string> = {
+  DAMAGED: "Damaged Item",
+  WRONG_ITEM: "Wrong Item",
+  NEVER_DELIVERED: "Never Delivered",
+  INCOMPLETE_ORDER: "Incomplete Order",
+  OTHER: "Other",
+};

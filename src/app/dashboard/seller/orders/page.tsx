@@ -16,7 +16,9 @@ export default async function SellerOrdersPage() {
   const orders = await prisma.escrowTransaction.findMany({
     where: { sellerId: seller.id },
     orderBy: { createdAt: "desc" },
-    include: { dispute: true },
+    include: {
+      dispute: { include: { messages: { orderBy: { createdAt: "asc" } } } },
+    },
   });
 
   const orderCards: OrderCardData[] = orders.map((order) => {
@@ -42,6 +44,15 @@ export default async function SellerOrdersPage() {
             reason: order.dispute.reason,
             description: order.dispute.description,
             status: order.dispute.status,
+            evidenceUrls: order.dispute.evidenceUrls,
+            messages: order.dispute.messages.map((m) => ({
+              id: m.id,
+              senderRole: m.senderRole,
+              senderName: m.senderName,
+              message: m.message,
+              evidenceUrl: m.evidenceUrl,
+              createdAt: m.createdAt.toISOString(),
+            })),
           }
         : null,
       buyerAuthorizedAt: order.buyerAuthorizedAt?.toISOString() ?? null,

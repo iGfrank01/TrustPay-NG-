@@ -2,7 +2,6 @@
 
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
-import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getCurrentAdmin } from "@/lib/session";
 import {
@@ -17,27 +16,11 @@ import { nairaToKobo, koboToNaira } from "@/lib/money";
 import { getPlatformConfig, revalidatePlatformConfig } from "@/lib/config";
 import { logAdminAction } from "@/lib/audit";
 import { hashPassword } from "@/lib/password";
+import { queueManualRefund } from "@/lib/refund";
 
 export interface ResolveDisputeState {
   error?: string;
   success?: boolean;
-}
-
-/**
- * Queues a manual, buyer-bank-routed refund for an admin to settle
- * out-of-band — used only when Paystack's automatic card refund
- * (refundTransaction) has already failed, so a buyer-favor resolution never
- * silently leaves the buyer unpaid.
- */
-async function queueManualRefund(
-  tx: Prisma.TransactionClient,
-  transactionId: string,
-  amount: Prisma.Decimal
-): Promise<void> {
-  await tx.escrowTransaction.update({
-    where: { id: transactionId },
-    data: { refundStatus: "PENDING_MANUAL", refundAmount: amount },
-  });
 }
 
 const notesSchema = z.object({

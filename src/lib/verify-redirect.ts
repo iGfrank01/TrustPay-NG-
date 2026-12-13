@@ -8,7 +8,10 @@ import { getPlatformConfig } from "@/lib/config";
 import { sendDeliveryOtpToBuyer, alertSellerOrderFunded } from "@/lib/notify";
 
 type TransactionWithSeller = Prisma.EscrowTransactionGetPayload<{
-  include: { seller: true };
+  include: {
+    seller: true;
+    dispute: { include: { messages: true } };
+  };
 }>;
 
 /**

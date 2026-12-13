@@ -193,6 +193,37 @@ export async function alertBuyerFundsReleased(
   }
 }
 
+/** Flow E: a dispute was just opened — tell the seller (email first, SMS fallback) and alert the admin inbox. */
+export async function alertSellerDisputeOpened(
+  params: OrderNotifyBase & {
+    sellerEmail: string;
+    sellerPhone: string;
+    reasonLabel: string;
+  }
+): Promise<void> {
+  const subject = `Dispute opened: "${params.itemTitle}" (${params.reference})`;
+  const html = `<p>The buyer has opened a dispute on <strong>${params.itemTitle}</strong> (${params.reference}): <strong>${params.reasonLabel}</strong>.</p><p>Funds are frozen. Review the evidence and respond in the dispute room: <a href="${params.trackingUrl}">${params.trackingUrl}</a></p>`;
+  if ((await sendEmail({ to: params.sellerEmail, subject, html, platformName: params.platformName })).ok) return;
+
+  const text = `${params.platformName}: Dispute opened on "${params.itemTitle}" (${params.reference}) — ${params.reasonLabel}. Respond here: ${params.trackingUrl}`;
+  const sent = await sendSms({ to: params.sellerPhone, text, platformName: params.platformName });
+  if (!sent.ok) {
+    console.log(`[notify] dispute opened, notify seller ${params.sellerPhone}: ${params.reference}`);
+  }
+}
+
+/** Flow E: notify the platform admin inbox (support email) that a dispute needs review. */
+export async function alertAdminDisputeOpened(
+  params: OrderNotifyBase & { supportEmail: string; reasonLabel: string }
+): Promise<void> {
+  const subject = `[Admin] New dispute: "${params.itemTitle}" (${params.reference})`;
+  const html = `<p>A buyer opened a dispute — <strong>${params.reasonLabel}</strong> — on <strong>${params.itemTitle}</strong> (${params.reference}).</p><p>Review it in the admin dashboard: <a href="${params.trackingUrl}">${params.trackingUrl}</a></p>`;
+  const sent = await sendEmail({ to: params.supportEmail, subject, html, platformName: params.platformName });
+  if (!sent.ok) {
+    console.log(`[notify] dispute opened, notify admin ${params.supportEmail}: ${params.reference}`);
+  }
+}
+
 /** Second factor before a bank withdrawal is processed — email first, SMS fallback. */
 export async function sendWithdrawalOtp(params: {
   email: string;

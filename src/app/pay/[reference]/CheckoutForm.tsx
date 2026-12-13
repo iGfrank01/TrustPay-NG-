@@ -9,6 +9,7 @@ import {
 } from "@/app/actions/escrow";
 import { SubmitButton } from "@/components/SubmitButton";
 import { namesMatch } from "@/lib/nameMatch";
+import { useLiveStatusPoll } from "@/lib/useLiveStatusPoll";
 import type { BankListItem } from "@/lib/paystack";
 
 const initialState: CheckoutState = {};
@@ -22,6 +23,11 @@ export function CheckoutForm({
   banks: BankListItem[];
   showDevSimulate: boolean;
 }) {
+  // Order starts PENDING_PAYMENT here; refreshes the page so it flips
+  // straight to the Tracker the moment the webhook or redirect-fallback
+  // funds it, without the buyer needing to reload manually.
+  useLiveStatusPoll("PENDING_PAYMENT");
+
   const [payState, payAction] = useActionState(
     initializeEscrowPaymentAction,
     initialState

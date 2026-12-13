@@ -9,6 +9,7 @@ import { getAppOrigin } from "@/lib/url";
 import { listBanks, type BankListItem } from "@/lib/paystack";
 import { OrderPageHeader } from "@/components/OrderPageHeader";
 import { SellerConversionCard } from "@/components/SellerConversionCard";
+import { DISPUTE_REASON_LABEL, type DisputeReason } from "@/lib/status";
 import { CheckoutForm } from "./CheckoutForm";
 import { Tracker } from "./Tracker";
 import { SellerTrustBadge } from "./SellerTrustBadge";
@@ -25,7 +26,10 @@ export default async function PayPage({
 
   let transaction = await prisma.escrowTransaction.findUnique({
     where: { reference },
-    include: { seller: true },
+    include: {
+      seller: true,
+      dispute: { include: { messages: { orderBy: { createdAt: "asc" } } } },
+    },
   });
 
   if (!transaction) notFound();
@@ -178,6 +182,25 @@ export default async function PayPage({
             paymentMode={transaction.paymentMode}
             upfrontAmountKobo={transaction.upfrontAmountKobo}
             balanceOnDeliveryKobo={transaction.balanceOnDeliveryKobo}
+            dispute={
+              transaction.dispute
+                ? {
+                    reasonLabel:
+                      DISPUTE_REASON_LABEL[transaction.dispute.reason as DisputeReason] ??
+                      transaction.dispute.reason,
+                    description: transaction.dispute.description,
+                    evidenceUrls: transaction.dispute.evidenceUrls,
+                    messages: transaction.dispute.messages.map((m) => ({
+                      id: m.id,
+                      senderRole: m.senderRole,
+                      senderName: m.senderName,
+                      message: m.message,
+                      evidenceUrl: m.evidenceUrl,
+                      createdAt: m.createdAt.toISOString(),
+                    })),
+                  }
+                : null
+            }
           />
         )}
       </div>

@@ -1,8 +1,9 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useEffect, useState } from "react";
 import { raiseDisputeAction, type DisputeState } from "@/app/actions/escrow";
 import { SubmitButton } from "@/components/SubmitButton";
+import { DISPUTE_REASON_LABEL, DISPUTE_REASONS } from "@/lib/status";
 
 const initialState: DisputeState = {};
 
@@ -15,6 +16,10 @@ export function ReportProblemModal({
 }) {
   const [open, setOpen] = useState(false);
   const [state, formAction] = useActionState(raiseDisputeAction, initialState);
+
+  useEffect(() => {
+    if (state.success) setOpen(false);
+  }, [state.success]);
 
   return (
     <>
@@ -67,9 +72,11 @@ export function ReportProblemModal({
                   required
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
                 >
-                  <option value="DAMAGED">Item arrived damaged</option>
-                  <option value="WRONG_ITEM">Wrong item</option>
-                  <option value="OTHER">Other</option>
+                  {DISPUTE_REASONS.map((reason) => (
+                    <option key={reason} value={reason}>
+                      {DISPUTE_REASON_LABEL[reason]}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -89,12 +96,13 @@ export function ReportProblemModal({
               <div>
                 <label className="block text-sm font-medium text-slate-700">
                   Unboxing photos/videos{" "}
-                  <span className="text-slate-400">(optional, up to 5)</span>
+                  <span className="text-slate-400">(required, up to 5)</span>
                 </label>
                 <input
                   type="file"
                   name="evidence"
                   multiple
+                  required
                   accept="image/*,video/mp4,video/quicktime"
                   className="mt-1 block w-full text-xs text-slate-600"
                 />

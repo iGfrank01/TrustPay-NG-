@@ -17,12 +17,16 @@ import { hashPassword, verifyPassword } from "@/lib/password";
 import { generateWithdrawalOtp } from "@/lib/otp";
 import { normalizeNigerianPhone } from "@/lib/phone";
 import { namesMatch } from "@/lib/nameMatch";
+import { DISPUTE_REASONS, DISPUTE_REASON_LABEL } from "@/lib/status";
+import { queueManualRefund } from "@/lib/refund";
 import {
   markFunded,
   markDispatched,
   verifyDelivery,
   releaseFunds,
   raiseDispute,
+  resolveDisputeReleaseToSeller,
+  resolveDisputeForBuyer,
   buyerAuthorizeReceipt,
   claimAuthorizedRelease,
 } from "@/lib/flows";
@@ -33,6 +37,8 @@ import {
   alertSellerFundsReleased,
   alertBuyerFundsReleased,
   alertSellerBuyerAuthorized,
+  alertSellerDisputeOpened,
+  alertAdminDisputeOpened,
   sendWithdrawalOtp,
 } from "@/lib/notify";
 import {
@@ -40,6 +46,7 @@ import {
   resolveAccountNumber,
   createTransferRecipient,
   initiateTransfer,
+  refundTransaction,
 } from "@/lib/paystack";
 
 const MAX_REFERENCE_RETRIES = 5;
@@ -692,12 +699,13 @@ export async function confirmAndReleaseAction(
 
 const disputeSchema = z.object({
   reference: z.string(),
-  reason: z.enum(["DAMAGED", "WRONG_ITEM", "OTHER"]),
+  reason: z.enum(DISPUTE_REASONS),
   description: z.string().min(10, "Give a few more details"),
 });
 
 export interface DisputeState {
   error?: string;
+  success?: boolean;
 }
 
 export async function raiseDisputeAction(
@@ -716,10 +724,14 @@ export async function raiseDisputeAction(
 
   const transaction = await prisma.escrowTransaction.findUnique({
     where: { reference },
+    include: { seller: true },
   });
   if (!transaction) return { error: "Order not found" };
 
   const files = formData.getAll("evidence").filter((f): f is File => f instanceof File);
+  if (files.length === 0) {
+    return { error: "Please attach at least one photo or video as evidence" };
+  }
   const evidenceUrls = await saveDisputeEvidence(files, reference);
 
   try {
@@ -730,8 +742,211 @@ export async function raiseDisputeAction(
     return { error: err instanceof Error ? err.message : "Could not open dispute" };
   }
 
+  const config = await getPlatformConfig();
+  const reasonLabel = DISPUTE_REASON_LABEL[reason];
+  const trackingUrl = `${await getAppOrigin()}/dashboard/seller/orders`;
+  await Promise.all([
+    alertSellerDisputeOpened({
+      sellerEmail: transaction.seller.email,
+      sellerPhone: transaction.seller.phone,
+      reference: transaction.reference,
+      itemTitle: transaction.title,
+      platformName: config.platformName,
+      trackingUrl,
+      reasonLabel,
+    }),
+    alertAdminDisputeOpened({
+      supportEmail: config.supportEmail,
+      reference: transaction.reference,
+      itemTitle: transaction.title,
+      platformName: config.platformName,
+      trackingUrl: `${await getAppOrigin()}/dashboard/admin`,
+      reasonLabel,
+    }),
+  ]);
+
   revalidatePath(`/pay/${reference}`);
-  return {};
+  revalidatePath("/dashboard/seller/orders");
+  revalidatePath("/dashboard/admin", "layout");
+  return { success: true };
+}
+
+// ---------------------------------------------------------------------------
+// Flow E (continued): shared dispute message thread + mutual settlement
+// ---------------------------------------------------------------------------
+
+const disputeMessageSchema = z.object({
+  reference: z.string(),
+  senderRole: z.enum(["BUYER", "SELLER"]),
+  message: z.string().min(1, "Write a message before sending"),
+});
+
+export interface DisputeMessageState {
+  error?: string;
+  success?: boolean;
+}
+
+/**
+ * Posts a message/counter-evidence photo into the shared dispute thread.
+ * Buyer side follows the same reference-only trust model as every other
+ * buyer action in this app (no session). Seller side requires the seller's
+ * own session and confirms ownership of the order.
+ */
+export async function postDisputeMessageAction(
+  _prevState: DisputeMessageState,
+  formData: FormData
+): Promise<DisputeMessageState> {
+  const parsed = disputeMessageSchema.safeParse({
+    reference: formData.get("reference"),
+    senderRole: formData.get("senderRole"),
+    message: formData.get("message"),
+  });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+  const { reference, senderRole, message } = parsed.data;
+
+  const transaction = await prisma.escrowTransaction.findUnique({
+    where: { reference },
+    include: { seller: true, dispute: true },
+  });
+  if (!transaction) return { error: "Order not found" };
+  if (!transaction.dispute) return { error: "This order has no open dispute" };
+
+  let senderName: string;
+  if (senderRole === "SELLER") {
+    const seller = await getCurrentSeller();
+    if (!seller) return { error: "Please sign in as a seller" };
+    if (transaction.sellerId !== seller.id) return { error: "Not your order" };
+    senderName = seller.businessName || seller.fullName;
+  } else {
+    senderName = transaction.buyerName || "Buyer";
+  }
+
+  const file = formData.get("evidence");
+  let evidenceUrl: string | null = null;
+  if (file instanceof File && file.size > 0) {
+    const [url] = await saveDisputeEvidence([file], reference);
+    evidenceUrl = url ?? null;
+  }
+
+  await prisma.disputeMessage.create({
+    data: {
+      disputeId: transaction.dispute.id,
+      senderRole,
+      senderName,
+      message,
+      evidenceUrl,
+    },
+  });
+
+  revalidatePath(`/pay/${reference}`);
+  revalidatePath("/dashboard/seller/orders");
+  return { success: true };
+}
+
+/**
+ * Buyer-triggered mutual settlement: the two parties reached an agreement
+ * directly, so the buyer releases funds themselves — same payout logic and
+ * amount a normal buyer confirmation would give, just from DISPUTED instead
+ * of DELIVERED_PENDING. Reference-only, no buyer session (established trust
+ * model for every other buyer action in this app).
+ */
+export async function buyerMutualReleaseAction(
+  _prevState: DisputeState,
+  formData: FormData
+): Promise<DisputeState> {
+  const reference = formData.get("reference");
+  if (typeof reference !== "string") return { error: "Invalid submission" };
+
+  const transaction = await prisma.escrowTransaction.findUnique({
+    where: { reference },
+    include: { seller: true },
+  });
+  if (!transaction) return { error: "Order not found" };
+
+  try {
+    await prisma.$transaction((tx) =>
+      resolveDisputeReleaseToSeller(
+        tx,
+        transaction,
+        "Mutual agreement — buyer released funds directly"
+      )
+    );
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Could not release funds" };
+  }
+
+  const config = await getPlatformConfig();
+  const { sellerShare } = splitFee(transaction.escrowFee, transaction.feePayer);
+  const payout = transaction.itemAmount.add(transaction.deliveryFee).sub(sellerShare);
+  const trackingUrl = `${await getAppOrigin()}/pay/${transaction.reference}`;
+
+  await alertSellerFundsReleased({
+    sellerEmail: transaction.seller.email,
+    sellerPhone: transaction.seller.phone,
+    reference: transaction.reference,
+    itemTitle: transaction.title,
+    payoutFormatted: formatNaira(payout),
+    platformName: config.platformName,
+    trackingUrl,
+  });
+
+  revalidatePath(`/pay/${reference}`);
+  revalidatePath("/dashboard/seller/orders");
+  revalidatePath("/dashboard/admin", "layout");
+  return { success: true };
+}
+
+/**
+ * Seller-triggered mutual settlement: the two parties reached an agreement
+ * directly, so the seller refunds the buyer themselves — full refund, seller
+ * gets nothing, routed to the buyer's verified checkout bank account if
+ * Paystack's automatic card refund fails. Requires the seller's own session.
+ */
+export async function sellerMutualRefundAction(
+  _prevState: DisputeState,
+  formData: FormData
+): Promise<DisputeState> {
+  const seller = await getCurrentSeller();
+  if (!seller) return { error: "Please sign in as a seller" };
+
+  const reference = formData.get("reference");
+  if (typeof reference !== "string") return { error: "Invalid submission" };
+
+  const transaction = await prisma.escrowTransaction.findUnique({
+    where: { reference },
+  });
+  if (!transaction) return { error: "Order not found" };
+  if (transaction.sellerId !== seller.id) return { error: "Not your order" };
+
+  let refundSucceeded = true;
+  try {
+    await refundTransaction(reference);
+  } catch (err) {
+    console.error("[sellerMutualRefundAction] Paystack refund failed", err);
+    refundSucceeded = false;
+  }
+
+  try {
+    await prisma.$transaction(async (tx) => {
+      await resolveDisputeForBuyer(
+        tx,
+        transaction,
+        "Mutual agreement — seller refunded buyer directly"
+      );
+      if (!refundSucceeded) {
+        await queueManualRefund(tx, transaction.id, transaction.totalPaid);
+      }
+    });
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Could not refund buyer" };
+  }
+
+  revalidatePath(`/pay/${reference}`);
+  revalidatePath("/dashboard/seller/orders");
+  revalidatePath("/dashboard/admin", "layout");
+  return { success: true };
 }
 
 // ---------------------------------------------------------------------------

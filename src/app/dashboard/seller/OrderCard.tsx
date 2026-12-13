@@ -7,6 +7,8 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { WarningNotice } from "@/components/WarningNotice";
 import { formatNaira } from "@/lib/money";
 import { waLink, waShareLink } from "@/lib/whatsapp";
+import { DISPUTE_REASON_LABEL, type DisputeReason } from "@/lib/status";
+import { DisputeRoom, type DisputeMessageView } from "@/components/DisputeRoom";
 import { DispatchForm } from "./DispatchForm";
 import {
   claimAuthorizedReleaseAction,
@@ -28,7 +30,13 @@ export interface OrderCardData {
   createdAt: string;
   deliveredAt: string | null;
   completedAt: string | null;
-  dispute: { reason: string; description: string; status: string } | null;
+  dispute: {
+    reason: string;
+    description: string;
+    status: string;
+    evidenceUrls: string[];
+    messages: DisputeMessageView[];
+  } | null;
   buyerAuthorizedAt: string | null;
   deliveryOtp: string | null;
 }
@@ -71,7 +79,6 @@ function ClaimReleaseButton({
 const DETAIL_STATUSES: EscrowStatus[] = [
   "DELIVERED_PENDING",
   "COMPLETED",
-  "DISPUTED",
   "REFUNDED",
   "CANCELLED",
 ];
@@ -196,6 +203,35 @@ export function OrderCard({
         </div>
       )}
 
+      {order.status === "DISPUTED" && order.dispute && (
+        <div className="mt-3 space-y-1.5">
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className="w-full rounded-lg bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-700"
+          >
+            {expanded ? "Hide Dispute & Evidence" : "Manage Dispute & Evidence"}
+          </button>
+          {expanded && (
+            <DisputeRoom
+              reference={order.reference}
+              viewerRole="SELLER"
+              platformName={platformName}
+              itemTitle={order.title}
+              reasonLabel={
+                DISPUTE_REASON_LABEL[order.dispute.reason as DisputeReason] ??
+                order.dispute.reason
+              }
+              description={order.dispute.description}
+              evidenceUrls={order.dispute.evidenceUrls}
+              messages={order.dispute.messages}
+              counterpartyName={order.buyerName || "Buyer"}
+              counterpartyPhone={order.buyerPhone || ""}
+            />
+          )}
+        </div>
+      )}
+
       {DETAIL_STATUSES.includes(order.status) && (
         <div className="mt-3 space-y-1.5">
           <button
@@ -203,13 +239,7 @@ export function OrderCard({
             onClick={() => setExpanded((v) => !v)}
             className="w-full rounded-lg bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200"
           >
-            {order.status === "DISPUTED"
-              ? expanded
-                ? "Hide Dispute Details"
-                : "View Dispute Details"
-              : expanded
-                ? "Hide Receipt & Timeline"
-                : "View Receipt & Timeline"}
+            {expanded ? "Hide Receipt & Timeline" : "View Receipt & Timeline"}
           </button>
           {order.status === "COMPLETED" && (
             <Link

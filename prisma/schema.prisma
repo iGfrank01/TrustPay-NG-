@@ -226,10 +226,28 @@ model Dispute {
   description   String
   evidenceUrls  String[]
   status        String            @default("OPEN") // OPEN, RESOLVED_BUYER, RESOLVED_SELLER (PoD: delivery fee only), RESOLVED_SELLER_FULL (full payout)
-  adminNotes    String?
+  adminNotes    String? // also used to record a mutual buyer/seller settlement note, not only admin arbitration
   createdAt     DateTime          @default(now())
 
+  messages DisputeMessage[]
+
   @@map("disputes")
+}
+
+// A single message/counter-evidence post in the shared buyer<->seller dispute
+// thread, viewable by both parties (and admin) on their respective pages.
+model DisputeMessage {
+  id          String   @id @default(cuid())
+  disputeId   String
+  dispute     Dispute  @relation(fields: [disputeId], references: [id])
+  senderRole  String // "BUYER" | "SELLER" | "ADMIN"
+  senderName  String
+  message     String
+  evidenceUrl String?
+  createdAt   DateTime @default(now())
+
+  @@index([disputeId])
+  @@map("dispute_messages")
 }
 
 // Immutable ledger of every wallet-balance change, for audit and reconciliation.

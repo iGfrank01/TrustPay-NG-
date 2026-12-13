@@ -191,18 +191,33 @@ export async function releaseFunds(
 // Flow E: Disputes
 // ---------------------------------------------------------------------------
 
-/** Buyer reports a problem during the inspection window -> freezes the funds. */
+const DISPUTABLE_STATUSES: EscrowTransaction["status"][] = [
+  "FUNDED",
+  "DISPATCHED",
+  "DELIVERED_PENDING",
+];
+
+/**
+ * Buyer reports a problem -> freezes the funds. Openable any time after
+ * payment and before release (FUNDED: never shipped; DISPATCHED: in
+ * transit, or authorized-but-not-yet-claimed; DELIVERED_PENDING: during the
+ * post-handover inspection window, where the autoReleaseAt expiry still
+ * applies — FUNDED/DISPATCHED orders have no autoReleaseAt yet).
+ */
 export async function raiseDispute(
   tx: Prisma.TransactionClient,
   transaction: EscrowTransaction,
   input: { reason: string; description: string; evidenceUrls: string[] }
 ): Promise<EscrowTransaction> {
-  if (transaction.status !== "DELIVERED_PENDING") {
+  if (!DISPUTABLE_STATUSES.includes(transaction.status)) {
     throw new EscrowFlowError(
       `Cannot open a dispute from status ${transaction.status}`
     );
   }
-  if (!transaction.autoReleaseAt || new Date() >= transaction.autoReleaseAt) {
+  if (
+    transaction.status === "DELIVERED_PENDING" &&
+    (!transaction.autoReleaseAt || new Date() >= transaction.autoReleaseAt)
+  ) {
     throw new EscrowFlowError("The inspection window has closed");
   }
 

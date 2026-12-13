@@ -12,6 +12,8 @@ import { WarningNotice } from "@/components/WarningNotice";
 import { ESCROW_STEPS, STATUS_LABEL } from "@/lib/status";
 import { waLink } from "@/lib/whatsapp";
 import { formatNaira, koboToNaira } from "@/lib/money";
+import { useLiveStatusPoll } from "@/lib/useLiveStatusPoll";
+import { DisputeRoom, type DisputeMessageView } from "@/components/DisputeRoom";
 import { ReportProblemModal } from "./ReportProblemModal";
 import { OfficialReceipt } from "./OfficialReceipt";
 import { BuyerHandoverCard } from "./BuyerHandoverCard";
@@ -67,6 +69,7 @@ export function Tracker({
   paymentMode,
   upfrontAmountKobo,
   balanceOnDeliveryKobo,
+  dispute,
 }: {
   reference: string;
   status: EscrowStatus;
@@ -88,6 +91,12 @@ export function Tracker({
   paymentMode: string;
   upfrontAmountKobo: number | null;
   balanceOnDeliveryKobo: number | null;
+  dispute: {
+    reasonLabel: string;
+    description: string;
+    evidenceUrls: string[];
+    messages: DisputeMessageView[];
+  } | null;
 }) {
   const [state, formAction] = useActionState(
     confirmAndReleaseAction,
@@ -98,8 +107,20 @@ export function Tracker({
     status === "DELIVERED_PENDING" ? autoReleaseAt : null
   );
   const isAuthorized = Boolean(buyerAuthorizedAt);
+  useLiveStatusPoll(status);
 
-  const currentStepIndex = ESCROW_STEPS.indexOf(status);
+  // The 1-tap buyer<->seller handshake skips DELIVERED_PENDING entirely in
+  // the real state machine, so once authorized we visually borrow that
+  // step's position (not the real enum value) to show real progress instead
+  // of looking stuck at step 3 while the seller hasn't claimed yet.
+  const currentStepIndex =
+    status === "DISPATCHED" && isAuthorized
+      ? ESCROW_STEPS.indexOf("DELIVERED_PENDING")
+      : ESCROW_STEPS.indexOf(status);
+  const stepLabel =
+    status === "DISPATCHED" && isAuthorized
+      ? "Handover Authorized — Awaiting Seller Claim"
+      : STATUS_LABEL[status];
 
   const messageSellerUrl = waLink(
     sellerPhone,
@@ -139,7 +160,7 @@ export function Tracker({
         ))}
       </ol>
       <p className="text-center text-sm font-medium text-slate-700">
-        {STATUS_LABEL[status]}
+        {stepLabel}
       </p>
 
       {paymentMode === "DEPOSIT" &&
@@ -195,14 +216,7 @@ export function Tracker({
           >
             Message Seller on WhatsApp
           </a>
-          <a
-            href={reportIssueUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="block text-center text-xs text-slate-500 underline"
-          >
-            Report an Issue / Open Dispute
-          </a>
+          <ReportProblemModal reference={reference} platformName={platformName} />
         </div>
       )}
 
@@ -226,14 +240,7 @@ export function Tracker({
             </Link>
           )}
 
-          <a
-            href={reportIssueUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="block text-center text-xs text-slate-500 underline"
-          >
-            Report a Problem / Open Dispute
-          </a>
+          <ReportProblemModal reference={reference} platformName={platformName} />
         </div>
       )}
 
@@ -243,14 +250,7 @@ export function Tracker({
             ✓ You&apos;ve authorized release — the seller can now claim the
             funds.
           </p>
-          <a
-            href={reportIssueUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="block text-center text-xs text-slate-500 underline"
-          >
-            Report a Problem / Open Dispute
-          </a>
+          <ReportProblemModal reference={reference} platformName={platformName} />
         </div>
       )}
 
@@ -311,10 +311,34 @@ export function Tracker({
       )}
 
       {status === "DISPUTED" && (
-        <p className="text-center text-sm text-rose-600">
-          Funds are frozen while a {platformName} admin reviews your report.
-          We&apos;ll update this page once it&apos;s resolved.
-        </p>
+        <div className="space-y-3">
+          <p className="text-center text-xs text-rose-600">
+            Funds are frozen. Try to reach an agreement with the {sellerName} below — or
+            an admin will review once needed.
+          </p>
+          {dispute && (
+            <DisputeRoom
+              reference={reference}
+              viewerRole="BUYER"
+              platformName={platformName}
+              itemTitle={title}
+              reasonLabel={dispute.reasonLabel}
+              description={dispute.description}
+              evidenceUrls={dispute.evidenceUrls}
+              messages={dispute.messages}
+              counterpartyName={sellerName}
+              counterpartyPhone={sellerPhone}
+            />
+          )}
+          <a
+            href={reportIssueUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="block text-center text-xs text-slate-500 underline"
+          >
+            Still stuck? Contact {platformName} support directly
+          </a>
+        </div>
       )}
 
       {status === "REFUNDED" && (
