@@ -15,7 +15,7 @@ export interface ConfigView {
   minEscrowFeeKobo: number;
   maxEscrowFeeKobo: number;
   minOrderAmountKobo: number;
-  maxOrderAmountKobo: number;
+  maxOrderAmountNaira: number;
   minWithdrawalKobo: number;
   autoReleaseHours: number;
   payoutSlaHours: number;
@@ -121,10 +121,10 @@ export function ConfigForm({ config }: { config: ConfigView }) {
           defaultValue={config.minOrderAmountKobo}
         />
         <Field
-          label="Max order amount (kobo)"
-          name="maxOrderAmountKobo"
+          label="Max order amount (₦)"
+          name="maxOrderAmountNaira"
           type="number"
-          defaultValue={config.maxOrderAmountKobo}
+          defaultValue={config.maxOrderAmountNaira}
         />
         <Field
           label="Minimum withdrawal (kobo)"

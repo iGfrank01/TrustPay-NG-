@@ -70,6 +70,72 @@ export async function verifyDelivery(
   });
 }
 
+/**
+ * Flow C (1-tap handshake): buyer self-confirms receipt directly from
+ * /pay/[reference] while DISPATCHED — no OTP retyping, no 24h wait. Records
+ * who/when so the seller's later claim is auditable, but does NOT move money
+ * itself; the seller still has to tap "Release Funds Now" to actually claim.
+ */
+export async function buyerAuthorizeReceipt(
+  tx: Prisma.TransactionClient,
+  transaction: EscrowTransaction,
+  ip: string | null
+): Promise<EscrowTransaction> {
+  if (transaction.buyerAuthorizedAt) return transaction; // idempotent no-op
+  if (transaction.status !== "DISPATCHED") {
+    throw new EscrowFlowError(
+      `Cannot authorize receipt from status ${transaction.status}`
+    );
+  }
+
+  return tx.escrowTransaction.update({
+    where: { id: transaction.id },
+    data: { buyerAuthorizedAt: new Date(), buyerAuthorizedIp: ip },
+  });
+}
+
+/**
+ * Flow D (1-tap handshake): seller claims funds the instant the buyer has
+ * self-authorized receipt — bypasses DELIVERED_PENDING and its 24h window
+ * entirely, since the buyer has already told us they inspected the item.
+ */
+export async function claimAuthorizedRelease(
+  tx: Prisma.TransactionClient,
+  transaction: EscrowTransaction
+): Promise<EscrowTransaction> {
+  if (transaction.status !== "DISPATCHED" || !transaction.buyerAuthorizedAt) {
+    throw new EscrowFlowError(
+      `Cannot claim authorized release from status ${transaction.status}`
+    );
+  }
+
+  const { sellerShare } = splitFee(transaction.escrowFee, transaction.feePayer);
+  const payout = transaction.itemAmount
+    .add(transaction.deliveryFee)
+    .sub(sellerShare);
+
+  const seller = await tx.user.update({
+    where: { id: transaction.sellerId },
+    data: { walletBalance: { increment: payout } },
+  });
+
+  await tx.ledgerEntry.create({
+    data: {
+      userId: transaction.sellerId,
+      transactionId: transaction.id,
+      type: "CREDIT",
+      amount: payout,
+      balanceAfter: seller.walletBalance,
+      description: `Escrow release (buyer-authorized, instant claim) for ${transaction.reference}`,
+    },
+  });
+
+  return tx.escrowTransaction.update({
+    where: { id: transaction.id },
+    data: { status: "COMPLETED", completedAt: new Date() },
+  });
+}
+
 /** Flow D: buyer confirms, or the 24h timer expires -> funds land in seller's wallet. */
 export async function releaseFunds(
   tx: Prisma.TransactionClient,

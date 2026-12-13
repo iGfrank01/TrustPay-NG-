@@ -12,7 +12,7 @@ import {
   forceRefundFunds,
 } from "@/lib/flows";
 import { refundTransaction } from "@/lib/paystack";
-import { nairaToKobo } from "@/lib/money";
+import { nairaToKobo, koboToNaira } from "@/lib/money";
 import { getPlatformConfig, revalidatePlatformConfig } from "@/lib/config";
 import { logAdminAction } from "@/lib/audit";
 
@@ -577,7 +577,7 @@ const configSchema = z.object({
   minEscrowFeeKobo: z.coerce.number().int().min(0),
   maxEscrowFeeKobo: z.coerce.number().int().min(0),
   minOrderAmountKobo: z.coerce.number().int().min(0),
-  maxOrderAmountKobo: z.coerce.number().int().min(0),
+  maxOrderAmountNaira: z.coerce.number().int().min(0),
   minWithdrawalKobo: z.coerce.number().int().min(0),
   autoReleaseHours: z.coerce.number().int().min(1),
   payoutSlaHours: z.coerce.number().int().min(1),
@@ -602,7 +602,7 @@ export async function updatePlatformConfigAction(
     minEscrowFeeKobo: formData.get("minEscrowFeeKobo"),
     maxEscrowFeeKobo: formData.get("maxEscrowFeeKobo"),
     minOrderAmountKobo: formData.get("minOrderAmountKobo"),
-    maxOrderAmountKobo: formData.get("maxOrderAmountKobo"),
+    maxOrderAmountNaira: formData.get("maxOrderAmountNaira"),
     minWithdrawalKobo: formData.get("minWithdrawalKobo"),
     autoReleaseHours: formData.get("autoReleaseHours"),
     payoutSlaHours: formData.get("payoutSlaHours"),
@@ -619,7 +619,7 @@ export async function updatePlatformConfigAction(
   if (parsed.data.minEscrowFeeKobo > parsed.data.maxEscrowFeeKobo) {
     return { error: "Min fee cap cannot exceed the max fee cap" };
   }
-  if (parsed.data.minOrderAmountKobo > parsed.data.maxOrderAmountKobo) {
+  if (koboToNaira(parsed.data.minOrderAmountKobo) > parsed.data.maxOrderAmountNaira) {
     return { error: "Min order amount cannot exceed the max order amount" };
   }
 
@@ -646,7 +646,7 @@ export async function updatePlatformConfigAction(
         minEscrowFeeKobo: before.minEscrowFeeKobo,
         maxEscrowFeeKobo: before.maxEscrowFeeKobo,
         minOrderAmountKobo: before.minOrderAmountKobo,
-        maxOrderAmountKobo: before.maxOrderAmountKobo,
+        maxOrderAmountNaira: before.maxOrderAmountNaira,
         minWithdrawalKobo: before.minWithdrawalKobo,
         autoReleaseHours: before.autoReleaseHours,
         payoutSlaHours: before.payoutSlaHours,

@@ -44,6 +44,7 @@ export default async function SellerOrdersPage() {
             status: order.dispute.status,
           }
         : null,
+      buyerAuthorizedAt: order.buyerAuthorizedAt?.toISOString() ?? null,
     };
   });
 

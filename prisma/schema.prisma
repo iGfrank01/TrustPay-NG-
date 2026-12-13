@@ -113,6 +113,9 @@ model EscrowTransaction {
   autoReleaseAt DateTime? // deliveredAt + 24h
   completedAt   DateTime?
 
+  buyerAuthorizedAt DateTime? // set the instant the buyer self-confirms receipt on /pay/[reference] — lets the seller claim funds in one tap, no OTP retyping, no 24h wait
+  buyerAuthorizedIp String?
+
   dispute Dispute?
 
   createdAt DateTime @default(now())
@@ -200,7 +203,7 @@ model PlatformConfig {
   minEscrowFeeKobo           Int      @default(10000)
   maxEscrowFeeKobo           Int      @default(5000000)
   minOrderAmountKobo         Int      @default(100000)
-  maxOrderAmountKobo         Int      @default(500000000)
+  maxOrderAmountNaira        Int      @default(500000000) // stored in Naira directly, NOT kobo, to stay within Postgres Int range at high ticket sizes (e.g. vehicles)
   minWithdrawalKobo          Int      @default(100000)
   withdrawalOtpExpiryMinutes Int      @default(10)
   autoReleaseHours           Int      @default(24)

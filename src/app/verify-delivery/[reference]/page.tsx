@@ -2,8 +2,10 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { getPlatformConfig } from "@/lib/config";
+import { getCurrentSeller } from "@/lib/session";
 import { OrderPageHeader } from "@/components/OrderPageHeader";
 import { OtpForm } from "./OtpForm";
+import { ClaimReleaseForm } from "./ClaimReleaseForm";
 
 export default async function VerifyDeliveryPage({
   params,
@@ -12,14 +14,24 @@ export default async function VerifyDeliveryPage({
 }) {
   const { reference } = await params;
 
-  const transaction = await prisma.escrowTransaction.findUnique({
-    where: { reference },
-    select: { reference: true, title: true, status: true },
-  });
+  const [transaction, seller] = await Promise.all([
+    prisma.escrowTransaction.findUnique({
+      where: { reference },
+      select: {
+        reference: true,
+        title: true,
+        status: true,
+        sellerId: true,
+        buyerAuthorizedAt: true,
+      },
+    }),
+    getCurrentSeller(),
+  ]);
 
   if (!transaction) notFound();
 
   const config = await getPlatformConfig();
+  const isOwningSeller = seller?.id === transaction.sellerId;
 
   return (
     <div className="mx-auto w-full max-w-sm pb-16">
@@ -32,13 +44,25 @@ export default async function VerifyDeliveryPage({
           </h1>
           <p className="mt-1 text-sm text-slate-500">{transaction.title}</p>
 
-          {transaction.status === "DISPATCHED" ? (
+          {transaction.status === "DISPATCHED" &&
+          transaction.buyerAuthorizedAt &&
+          isOwningSeller ? (
+            <div className="mt-6">
+              <ClaimReleaseForm reference={transaction.reference} />
+            </div>
+          ) : transaction.status === "DISPATCHED" ? (
             <div className="mt-6">
               <OtpForm
                 reference={transaction.reference}
                 autoReleaseHours={config.autoReleaseHours}
               />
             </div>
+          ) : transaction.status === "DELIVERED_PENDING" ? (
+            <p className="mt-6 rounded-lg bg-amber-50 px-3 py-2.5 text-center text-sm text-amber-700 ring-1 ring-inset ring-amber-600/20">
+              Inspection window active — the buyer already entered their code.
+              Funds release automatically once they confirm or the timer
+              expires.
+            </p>
           ) : transaction.status === "COMPLETED" ? (
             <div className="mt-6 space-y-3">
               <p className="rounded-lg bg-emerald-50 px-3 py-2.5 text-center text-sm font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
@@ -51,6 +75,15 @@ export default async function VerifyDeliveryPage({
                 View Official Receipt
               </Link>
             </div>
+          ) : transaction.status === "DISPUTED" ? (
+            <p className="mt-6 rounded-lg bg-rose-50 px-3 py-2.5 text-center text-sm text-rose-700 ring-1 ring-inset ring-rose-600/20">
+              This order is under dispute review by an admin. Funds are
+              frozen until it&apos;s resolved.
+            </p>
+          ) : transaction.status === "REFUNDED" ? (
+            <p className="mt-6 rounded-lg bg-slate-50 px-3 py-2.5 text-center text-sm text-slate-600">
+              This order was refunded to the buyer.
+            </p>
           ) : (
             <p className="mt-6 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-500">
               This order isn&apos;t awaiting delivery confirmation right now.

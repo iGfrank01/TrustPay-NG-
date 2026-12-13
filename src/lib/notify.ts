@@ -115,6 +115,24 @@ export async function alertBuyerOrderDispatched(
   }
 }
 
+/** Flow C (1-tap handshake): tell the seller the buyer has self-confirmed receipt and funds are ready to claim instantly — email first, SMS fallback. */
+export async function alertSellerBuyerAuthorized(
+  params: OrderNotifyBase & {
+    sellerEmail: string;
+    sellerPhone: string;
+  }
+): Promise<void> {
+  const subject = `Buyer confirmed receipt — claim your funds now: "${params.itemTitle}"`;
+  const html = `<p>The buyer has confirmed they received <strong>${params.itemTitle}</strong> (${params.reference}) and authorized release.</p><p>Claim your funds now — no OTP needed: <a href="${params.trackingUrl}">${params.trackingUrl}</a></p>`;
+  if (await sendEmail({ to: params.sellerEmail, subject, html, platformName: params.platformName })) return;
+
+  const text = `${params.platformName}: Buyer confirmed receipt of "${params.itemTitle}" (${params.reference}) — claim your funds now: ${params.trackingUrl}`;
+  const sent = await sendSms({ to: params.sellerPhone, text, platformName: params.platformName });
+  if (!sent) {
+    console.log(`[notify] buyer authorized receipt, notify seller ${params.sellerPhone}: ${params.reference}`);
+  }
+}
+
 /** Flow D: tell the seller funds have landed in their wallet — email first, SMS fallback. */
 export async function alertSellerFundsReleased(
   params: OrderNotifyBase & {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useActionState, useState } from "react";
 import Link from "next/link";
 import type { EscrowStatus } from "@prisma/client";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -8,6 +8,11 @@ import { WarningNotice } from "@/components/WarningNotice";
 import { formatNaira } from "@/lib/money";
 import { waLink, waShareLink } from "@/lib/whatsapp";
 import { DispatchForm } from "./DispatchForm";
+import {
+  claimAuthorizedReleaseAction,
+  type ReleaseState,
+} from "@/app/actions/escrow";
+import { SubmitButton } from "@/components/SubmitButton";
 
 export interface OrderCardData {
   reference: string;
@@ -24,6 +29,31 @@ export interface OrderCardData {
   deliveredAt: string | null;
   completedAt: string | null;
   dispute: { reason: string; description: string; status: string } | null;
+  buyerAuthorizedAt: string | null;
+}
+
+const initialClaimState: ReleaseState = {};
+
+function ClaimReleaseButton({ reference }: { reference: string }) {
+  const [state, action] = useActionState(
+    claimAuthorizedReleaseAction,
+    initialClaimState
+  );
+  return (
+    <form action={action} className="space-y-1.5">
+      <input type="hidden" name="reference" value={reference} />
+      <p className="rounded-lg bg-emerald-50 px-3 py-2 text-center text-xs font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+        Buyer Verified Receipt ✓
+      </p>
+      {state.error && <p className="text-xs text-rose-600">{state.error}</p>}
+      <SubmitButton
+        pendingText="Releasing…"
+        className="bg-emerald-600 py-2 text-xs hover:bg-emerald-700"
+      >
+        Release Funds Now
+      </SubmitButton>
+    </form>
+  );
 }
 
 const DETAIL_STATUSES: EscrowStatus[] = [
@@ -113,12 +143,16 @@ export function OrderCard({
 
       {order.status === "DISPATCHED" && (
         <div className="mt-3 space-y-1.5">
-          <Link
-            href={`/verify-delivery/${order.reference}`}
-            className="block rounded-lg bg-emerald-600 px-3 py-2 text-center text-xs font-semibold text-white hover:bg-emerald-700"
-          >
-            Enter Buyer OTP / Complete Handover
-          </Link>
+          {order.buyerAuthorizedAt ? (
+            <ClaimReleaseButton reference={order.reference} />
+          ) : (
+            <Link
+              href={`/verify-delivery/${order.reference}`}
+              className="block rounded-lg bg-emerald-600 px-3 py-2 text-center text-xs font-semibold text-white hover:bg-emerald-700"
+            >
+              Enter Buyer OTP / Complete Handover
+            </Link>
+          )}
           <div className="flex items-center justify-center gap-3 text-xs">
             {order.dispatchProofUrl && (
               <a

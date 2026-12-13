@@ -141,6 +141,7 @@ export default async function PayPage({
             escrowFee={transaction.escrowFee.toString()}
             payout={payout.toString()}
             receiptUrl={`${appOrigin}/pay/${transaction.reference}`}
+            buyerAuthorizedAt={transaction.buyerAuthorizedAt?.toISOString() ?? null}
           />
         )}
       </div>

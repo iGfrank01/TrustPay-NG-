@@ -3,7 +3,12 @@
 import { useActionState, useEffect, useState } from "react";
 import Link from "next/link";
 import type { EscrowStatus } from "@prisma/client";
-import { confirmAndReleaseAction, type ReleaseState } from "@/app/actions/escrow";
+import {
+  confirmAndReleaseAction,
+  buyerAuthorizeReleaseAction,
+  type ReleaseState,
+  type AuthorizeReceiptState,
+} from "@/app/actions/escrow";
 import { SubmitButton } from "@/components/SubmitButton";
 import { WarningNotice } from "@/components/WarningNotice";
 import { ESCROW_STEPS, STATUS_LABEL } from "@/lib/status";
@@ -12,6 +17,7 @@ import { ReportProblemModal } from "./ReportProblemModal";
 import { OfficialReceipt } from "./OfficialReceipt";
 
 const initialState: ReleaseState = {};
+const initialAuthorizeState: AuthorizeReceiptState = {};
 
 function useCountdown(target: string | null) {
   const [label, setLabel] = useState<string | null>(null);
@@ -58,6 +64,7 @@ export function Tracker({
   escrowFee,
   payout,
   receiptUrl,
+  buyerAuthorizedAt,
 }: {
   reference: string;
   status: EscrowStatus;
@@ -75,14 +82,21 @@ export function Tracker({
   escrowFee: string;
   payout: string;
   receiptUrl: string;
+  buyerAuthorizedAt: string | null;
 }) {
   const [state, formAction] = useActionState(
     confirmAndReleaseAction,
     initialState
   );
+  const [authorizeState, authorizeAction] = useActionState(
+    buyerAuthorizeReleaseAction,
+    initialAuthorizeState
+  );
+  const [showManualOtp, setShowManualOtp] = useState(false);
   const { label: countdown, expired } = useCountdown(
     status === "DELIVERED_PENDING" ? autoReleaseAt : null
   );
+  const isAuthorized = Boolean(buyerAuthorizedAt) || authorizeState.success;
 
   const currentStepIndex = ESCROW_STEPS.indexOf(status);
 
@@ -173,20 +187,56 @@ export function Tracker({
         </div>
       )}
 
-      {status === "DISPATCHED" && (
+      {status === "DISPATCHED" && !isAuthorized && (
         <div className="space-y-2">
-          <Link
-            href={`/verify-delivery/${reference}`}
-            className="block rounded-lg bg-emerald-600 px-4 py-2.5 text-center text-sm font-semibold text-white hover:bg-emerald-700"
+          <form action={authorizeAction}>
+            <input type="hidden" name="reference" value={reference} />
+            {authorizeState.error && (
+              <p className="mb-2 text-sm text-rose-600">{authorizeState.error}</p>
+            )}
+            <SubmitButton pendingText="Authorizing…">
+              I Have Received My Item — Authorize Release
+            </SubmitButton>
+          </form>
+          <WarningNotice>
+            Warning: Only confirm delivery after inspecting your item. Once
+            confirmed, funds are permanently released to the seller and this
+            action CANNOT be undone.
+          </WarningNotice>
+
+          <button
+            type="button"
+            onClick={() => setShowManualOtp((v) => !v)}
+            className="block w-full text-center text-xs text-slate-500 underline"
           >
-            I Have Received My Item — Release Funds
-          </Link>
-          <Link
-            href={`/verify-delivery/${reference}`}
-            className="block rounded-lg px-4 py-2.5 text-center text-sm font-semibold text-slate-700 ring-1 ring-inset ring-slate-300 hover:bg-slate-50"
+            Dispatch rider here offline? Enter 4-digit OTP manually
+          </button>
+          {showManualOtp && (
+            <Link
+              href={`/verify-delivery/${reference}`}
+              className="block rounded-lg px-4 py-2.5 text-center text-sm font-semibold text-slate-700 ring-1 ring-inset ring-slate-300 hover:bg-slate-50"
+            >
+              Rider / Seller OTP Handover Screen
+            </Link>
+          )}
+
+          <a
+            href={reportIssueUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="block text-center text-xs text-slate-500 underline"
           >
-            Rider / Seller OTP Handover Screen
-          </Link>
+            Report a Problem / Open Dispute
+          </a>
+        </div>
+      )}
+
+      {status === "DISPATCHED" && isAuthorized && (
+        <div className="space-y-2">
+          <p className="rounded-lg bg-emerald-50 px-3 py-2 text-center text-sm text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+            ✓ You&apos;ve authorized release — the seller can now claim the
+            funds.
+          </p>
           <a
             href={reportIssueUrl}
             target="_blank"

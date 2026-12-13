@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { headers } from "next/headers";
 import { Prisma, type User } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getCurrentSeller } from "@/lib/session";
@@ -20,6 +21,8 @@ import {
   verifyDelivery,
   releaseFunds,
   raiseDispute,
+  buyerAuthorizeReceipt,
+  claimAuthorizedRelease,
 } from "@/lib/flows";
 import {
   sendDeliveryOtpToBuyer,
@@ -27,6 +30,7 @@ import {
   alertBuyerOrderDispatched,
   alertSellerFundsReleased,
   alertBuyerFundsReleased,
+  alertSellerBuyerAuthorized,
   sendWithdrawalOtp,
 } from "@/lib/notify";
 import {
@@ -85,7 +89,7 @@ export async function createEscrowLinkAction(
 
   const config = await getPlatformConfig();
   const minOrder = koboToNaira(config.minOrderAmountKobo);
-  const maxOrder = koboToNaira(config.maxOrderAmountKobo);
+  const maxOrder = config.maxOrderAmountNaira;
   if (itemAmount < minOrder || itemAmount > maxOrder) {
     return {
       error: `Item price must be between ${formatNaira(minOrder)} and ${formatNaira(maxOrder)}`,
@@ -365,6 +369,122 @@ export async function verifyDeliveryOtpAction(
 
   revalidatePath(`/pay/${reference}`);
   return { success: true };
+}
+
+export interface AuthorizeReceiptState {
+  error?: string;
+  success?: boolean;
+}
+
+/**
+ * 1-tap handshake (buyer side): buyer self-confirms receipt directly from
+ * /pay/[reference] while DISPATCHED. No seller auth needed — this is the
+ * buyer's own order page. Does not move money; just flags the order so the
+ * seller can claim instantly instead of waiting on OTP + 24h inspection.
+ */
+export async function buyerAuthorizeReleaseAction(
+  _prevState: AuthorizeReceiptState,
+  formData: FormData
+): Promise<AuthorizeReceiptState> {
+  const reference = formData.get("reference");
+  if (typeof reference !== "string") return { error: "Invalid submission" };
+
+  const transaction = await prisma.escrowTransaction.findUnique({
+    where: { reference },
+    include: { seller: true },
+  });
+  if (!transaction) return { error: "Order not found" };
+
+  const ip =
+    (await headers()).get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    (await headers()).get("x-real-ip") ||
+    null;
+
+  const wasAlreadyAuthorized = Boolean(transaction.buyerAuthorizedAt);
+  try {
+    await prisma.$transaction((tx) => buyerAuthorizeReceipt(tx, transaction, ip));
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Could not authorize release" };
+  }
+
+  // Only notify the first time (idempotent re-submits shouldn't re-alert the seller).
+  if (!wasAlreadyAuthorized) {
+    const config = await getPlatformConfig();
+    await alertSellerBuyerAuthorized({
+      sellerEmail: transaction.seller.email,
+      sellerPhone: transaction.seller.phone,
+      reference: transaction.reference,
+      itemTitle: transaction.title,
+      platformName: config.platformName,
+      trackingUrl: `${await getAppOrigin()}/dashboard/seller/orders`,
+    });
+  }
+
+  revalidatePath(`/pay/${reference}`);
+  revalidatePath("/dashboard/seller/orders");
+  revalidatePath(`/verify-delivery/${reference}`);
+  return { success: true };
+}
+
+/**
+ * 1-tap handshake (seller side): seller claims funds the instant the buyer
+ * has self-authorized — no OTP typing required. Requires seller ownership
+ * since this credits that seller's own wallet without re-checking the OTP.
+ */
+export async function claimAuthorizedReleaseAction(
+  _prevState: ReleaseState,
+  formData: FormData
+): Promise<ReleaseState> {
+  const seller = await getCurrentSeller();
+  if (!seller) return { error: "Please sign in as a seller" };
+
+  const reference = formData.get("reference");
+  if (typeof reference !== "string") return { error: "Invalid submission" };
+
+  const transaction = await prisma.escrowTransaction.findUnique({
+    where: { reference },
+    include: { seller: true },
+  });
+  if (!transaction) return { error: "Order not found" };
+  if (transaction.sellerId !== seller.id) return { error: "Not your order" };
+
+  try {
+    await prisma.$transaction((tx) => claimAuthorizedRelease(tx, transaction));
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Could not release funds" };
+  }
+
+  const config = await getPlatformConfig();
+  const { sellerShare } = splitFee(transaction.escrowFee, transaction.feePayer);
+  const payout = transaction.itemAmount.add(transaction.deliveryFee).sub(sellerShare);
+  const trackingUrl = `${await getAppOrigin()}/pay/${transaction.reference}`;
+
+  await Promise.all([
+    alertSellerFundsReleased({
+      sellerEmail: transaction.seller.email,
+      sellerPhone: transaction.seller.phone,
+      reference: transaction.reference,
+      itemTitle: transaction.title,
+      payoutFormatted: formatNaira(payout),
+      platformName: config.platformName,
+      trackingUrl,
+    }),
+    transaction.buyerPhone
+      ? alertBuyerFundsReleased({
+          buyerPhone: transaction.buyerPhone,
+          reference: transaction.reference,
+          itemTitle: transaction.title,
+          amountFormatted: formatNaira(transaction.totalPaid),
+          platformName: config.platformName,
+          trackingUrl,
+        })
+      : Promise.resolve(),
+  ]);
+
+  revalidatePath("/dashboard/seller/orders");
+  revalidatePath(`/pay/${reference}`);
+  revalidatePath(`/verify-delivery/${reference}`);
+  return {};
 }
 
 // ---------------------------------------------------------------------------

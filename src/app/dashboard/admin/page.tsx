@@ -249,7 +249,7 @@ export default async function AdminDashboardPage() {
           minEscrowFeeKobo: config.minEscrowFeeKobo,
           maxEscrowFeeKobo: config.maxEscrowFeeKobo,
           minOrderAmountKobo: config.minOrderAmountKobo,
-          maxOrderAmountKobo: config.maxOrderAmountKobo,
+          maxOrderAmountNaira: config.maxOrderAmountNaira,
           minWithdrawalKobo: config.minWithdrawalKobo,
           autoReleaseHours: config.autoReleaseHours,
           payoutSlaHours: config.payoutSlaHours,

@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import type { EscrowStatus } from "@prisma/client";
 import { OrderCard, type OrderCardData } from "./OrderCard";
 
@@ -37,6 +38,14 @@ export function OrderTabs({
 }) {
   const [tab, setTab] = useState<TabKey>("action");
   const [search, setSearch] = useState("");
+  const router = useRouter();
+
+  // Live refresh while the seller is on this screen, so a buyer's 1-tap
+  // authorization (or any other status change) shows up without a manual reload.
+  useEffect(() => {
+    const id = setInterval(() => router.refresh(), 10_000);
+    return () => clearInterval(id);
+  }, [router]);
 
   const buckets = useMemo(
     () => ({
@@ -101,16 +110,22 @@ export function OrderTabs({
               : "No orders here."}
           </p>
         )}
-        {visible.map((order) => (
-          <div key={order.reference}>
-            {tab === "action" && ACTION_SUBLABEL[order.status] && (
-              <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-amber-600">
-                {ACTION_SUBLABEL[order.status]}
-              </p>
-            )}
-            <OrderCard order={order} platformName={platformName} />
-          </div>
-        ))}
+        {visible.map((order) => {
+          const sublabel =
+            order.status === "DISPATCHED" && order.buyerAuthorizedAt
+              ? "Buyer Confirmed — Release Now"
+              : ACTION_SUBLABEL[order.status];
+          return (
+            <div key={order.reference}>
+              {tab === "action" && sublabel && (
+                <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-amber-600">
+                  {sublabel}
+                </p>
+              )}
+              <OrderCard order={order} platformName={platformName} />
+            </div>
+          );
+        })}
       </div>
     </div>
   );
