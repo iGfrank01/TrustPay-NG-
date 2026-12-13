@@ -16,6 +16,7 @@ import { getAppOrigin } from "@/lib/url";
 import { hashPassword, verifyPassword } from "@/lib/password";
 import { generateWithdrawalOtp } from "@/lib/otp";
 import { normalizeNigerianPhone } from "@/lib/phone";
+import { namesMatch } from "@/lib/nameMatch";
 import {
   markFunded,
   markDispatched,
@@ -191,10 +192,40 @@ const checkoutSchema = z.object({
     .string()
     .regex(/^(\+234|0)[789][01]\d{8}$/, "Enter a valid Nigerian phone number"),
   deliveryAddress: z.string().min(5, "Enter your delivery address"),
+  buyerBankCode: z.string().min(1, "Select your refund bank"),
+  buyerBankName: z.string().min(1, "Select your refund bank"),
+  buyerAccountNumber: z
+    .string()
+    .regex(/^\d{10}$/, "Enter a valid 10-digit account number"),
 });
 
 export interface CheckoutState {
   error?: string;
+}
+
+/** Live preview for the buyer checkout form's bank field — resolves an
+ *  account number to its verified name as the buyer types, so they can see
+ *  (and fix) a mismatch before ever submitting. The server action below
+ *  re-resolves independently at submit time; this is never trusted on its own. */
+export async function resolveBuyerBankAccountAction(
+  bankCode: string,
+  accountNumber: string
+): Promise<{ accountName?: string; error?: string }> {
+  if (!bankCode) return { error: "Select your bank" };
+  if (!/^\d{10}$/.test(accountNumber)) {
+    return { error: "Enter a valid 10-digit account number" };
+  }
+  try {
+    const resolved = await resolveAccountNumber(accountNumber, bankCode);
+    return { accountName: resolved.account_name };
+  } catch (err) {
+    return {
+      error:
+        err instanceof Error
+          ? err.message
+          : "Could not verify that account. Check the details and try again.",
+    };
+  }
 }
 
 async function saveBuyerDetails(formData: FormData) {
@@ -203,12 +234,22 @@ async function saveBuyerDetails(formData: FormData) {
     buyerName: formData.get("buyerName"),
     buyerPhone: formData.get("buyerPhone"),
     deliveryAddress: formData.get("deliveryAddress"),
+    buyerBankCode: formData.get("buyerBankCode"),
+    buyerBankName: formData.get("buyerBankName"),
+    buyerAccountNumber: formData.get("buyerAccountNumber"),
   });
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
   }
 
-  const { reference, buyerName, deliveryAddress } = parsed.data;
+  const {
+    reference,
+    buyerName,
+    deliveryAddress,
+    buyerBankCode,
+    buyerBankName,
+    buyerAccountNumber,
+  } = parsed.data;
   const buyerPhone = normalizeNigerianPhone(parsed.data.buyerPhone);
 
   const transaction = await prisma.escrowTransaction.findUnique({
@@ -220,9 +261,39 @@ async function saveBuyerDetails(formData: FormData) {
     return { error: "This order has already been paid for" };
   }
 
+  // Never trust a client-resolved account name — re-resolve independently
+  // against Paystack so a tampered hidden field can't forge a name match.
+  let buyerAccountName: string;
+  try {
+    const resolved = await resolveAccountNumber(buyerAccountNumber, buyerBankCode);
+    buyerAccountName = resolved.account_name;
+  } catch (err) {
+    return {
+      error:
+        err instanceof Error
+          ? err.message
+          : "Could not verify that refund bank account. Check the details and try again.",
+    };
+  }
+
+  if (!namesMatch(buyerName, buyerAccountName)) {
+    return {
+      error:
+        "Your full name must match the verified bank account name so refunds can only be sent back to you.",
+    };
+  }
+
   const updated = await prisma.escrowTransaction.update({
     where: { reference },
-    data: { buyerName, buyerPhone, deliveryAddress },
+    data: {
+      buyerName,
+      buyerPhone,
+      deliveryAddress,
+      buyerBankCode,
+      buyerBankName,
+      buyerAccountNumber,
+      buyerAccountName,
+    },
     include: { seller: true },
   });
 
@@ -750,6 +821,10 @@ export interface WithdrawOtpState {
   // configured to actually deliver the code — lets local/test flows complete
   // without real API keys, without ever risking this in a live deployment.
   testOtp?: string;
+  // Set whenever a configured provider actually attempted delivery and
+  // failed (e.g. Resend's domain-not-verified rejection) — shown even in
+  // production, so a failed send is never mistaken for a silent success.
+  deliveryError?: string;
 }
 
 /** Shared eligibility checks, run both before sending the withdrawal OTP and
@@ -804,7 +879,7 @@ export async function requestWithdrawalOtpAction(
     data: { withdrawalOtpHash: otpHash, withdrawalOtpExpiresAt },
   });
 
-  const { delivered } = await sendWithdrawalOtp({
+  const { delivered, error } = await sendWithdrawalOtp({
     email: seller.email,
     phone: seller.phone,
     otp,
@@ -814,7 +889,8 @@ export async function requestWithdrawalOtpAction(
 
   return {
     otpRequested: true,
-    testOtp: !delivered && process.env.NODE_ENV !== "production" ? otp : undefined,
+    testOtp: !delivered && !error && process.env.NODE_ENV !== "production" ? otp : undefined,
+    deliveryError: error,
   };
 }
 

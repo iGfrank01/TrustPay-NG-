@@ -6,6 +6,7 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { verifyPaymentOnRedirect } from "@/lib/verify-redirect";
 import { getPlatformConfig } from "@/lib/config";
 import { getAppOrigin } from "@/lib/url";
+import { listBanks, type BankListItem } from "@/lib/paystack";
 import { OrderPageHeader } from "@/components/OrderPageHeader";
 import { SellerConversionCard } from "@/components/SellerConversionCard";
 import { CheckoutForm } from "./CheckoutForm";
@@ -50,6 +51,15 @@ export default async function PayPage({
     }),
     getAppOrigin(),
   ]);
+
+  let banks: BankListItem[] = [];
+  if (transaction.status === "PENDING_PAYMENT") {
+    try {
+      banks = await listBanks();
+    } catch {
+      // Paystack key not configured yet — checkout form will just show no options.
+    }
+  }
 
   const { sellerShare } = splitFee(transaction.escrowFee, transaction.feePayer);
   const isDeposit = transaction.paymentMode === "DEPOSIT";
@@ -141,6 +151,7 @@ export default async function PayPage({
         {transaction.status === "PENDING_PAYMENT" ? (
           <CheckoutForm
             reference={transaction.reference}
+            banks={banks}
             showDevSimulate={process.env.NODE_ENV === "development"}
           />
         ) : (

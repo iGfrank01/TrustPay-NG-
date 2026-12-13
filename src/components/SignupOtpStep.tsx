@@ -19,16 +19,19 @@ const initialVerifyState: SignupOtpState = {};
 export function SignupOtpStep({
   email,
   initialTestOtp,
+  initialDeliveryError,
   resendCooldownSeconds,
 }: {
   email: string;
   initialTestOtp?: string;
+  initialDeliveryError?: string;
   resendCooldownSeconds: number;
 }) {
   const [verifyState, verifyAction] = useActionState(verifySignupOtpAction, initialVerifyState);
   const [resendState, resendAction] = useActionState(resendSignupOtpAction, initialVerifyState);
   const [cooldown, setCooldown] = useState(resendCooldownSeconds);
   const testOtp = resendState.testOtp ?? initialTestOtp;
+  const deliveryError = resendState.deliveryError ?? initialDeliveryError;
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -52,6 +55,12 @@ export function SignupOtpStep({
           Enter the 6-digit code sent to <span className="font-medium text-slate-700">{email}</span>.
         </p>
       </div>
+
+      {deliveryError && (
+        <p className="mt-4 rounded-lg bg-rose-50 px-3 py-2 text-center text-xs text-rose-700 ring-1 ring-rose-200">
+          {deliveryError}
+        </p>
+      )}
 
       {testOtp && (
         <p className="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-center text-xs text-amber-700 ring-1 ring-amber-200">

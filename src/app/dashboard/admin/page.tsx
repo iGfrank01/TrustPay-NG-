@@ -1,10 +1,11 @@
 import Link from "next/link";
-import { TrendingUp, Wallet, Lock, Users as UsersIcon, AlertTriangle, Receipt, BadgeCheck } from "lucide-react";
+import { TrendingUp, Wallet, Lock, Users as UsersIcon, AlertTriangle, Receipt, BadgeCheck, Banknote } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { formatNaira } from "@/lib/money";
 import { Kpi } from "@/components/admin/Kpi";
 import { DisputeCard } from "./DisputeCard";
 import { PayoutRequestCard } from "./PayoutRequestCard";
+import { RefundRequestCard } from "./RefundRequestCard";
 
 const FUNDED_OR_LATER = new Set([
   "FUNDED",
@@ -22,8 +23,16 @@ const ACTIVE_ESCROW_STATUSES = new Set([
 ]);
 
 export default async function AdminOverviewPage() {
-  const [transactions, pendingPayouts, paidPayouts, sellerCount, buyerCount, pendingKyc] =
-    await Promise.all([
+  const [
+    transactions,
+    pendingPayouts,
+    paidPayouts,
+    pendingRefunds,
+    paidRefunds,
+    sellerCount,
+    buyerCount,
+    pendingKyc,
+  ] = await Promise.all([
       prisma.escrowTransaction.findMany({
         select: {
           status: true,
@@ -42,6 +51,15 @@ export default async function AdminOverviewPage() {
         where: { status: "PAID" },
         include: { seller: true },
         orderBy: { paidAt: "desc" },
+        take: 50,
+      }),
+      prisma.escrowTransaction.findMany({
+        where: { refundStatus: "PENDING_MANUAL" },
+        orderBy: { updatedAt: "asc" },
+      }),
+      prisma.escrowTransaction.findMany({
+        where: { refundStatus: "PAID" },
+        orderBy: { refundPaidAt: "desc" },
         take: 50,
       }),
       prisma.user.count({ where: { role: "SELLER" } }),
@@ -82,6 +100,9 @@ export default async function AdminOverviewPage() {
     deliveryFee: order.deliveryFee.toString(),
     sellerName: order.seller.businessName || order.seller.fullName,
     dispatchProofUrl: order.dispatchProofUrl,
+    buyerBankName: order.buyerBankName,
+    buyerAccountNumber: order.buyerAccountNumber,
+    buyerAccountName: order.buyerAccountName,
     dispute: {
       reason: order.dispute!.reason,
       description: order.dispute!.description,
@@ -106,6 +127,29 @@ export default async function AdminOverviewPage() {
     reason: p.reason,
     createdAt: p.createdAt.toISOString(),
     paidAt: p.paidAt?.toISOString() ?? null,
+  }));
+
+  const pendingRefundsSerialized = pendingRefunds.map((t) => ({
+    reference: t.reference,
+    title: t.title,
+    buyerName: t.buyerName,
+    amount: (t.refundAmount ?? t.totalPaid).toString(),
+    bankName: t.buyerBankName,
+    accountNumber: t.buyerAccountNumber,
+    accountName: t.buyerAccountName,
+    createdAt: t.updatedAt.toISOString(),
+  }));
+
+  const paidRefundsSerialized = paidRefunds.map((t) => ({
+    reference: t.reference,
+    title: t.title,
+    buyerName: t.buyerName,
+    amount: (t.refundAmount ?? t.totalPaid).toString(),
+    bankName: t.buyerBankName,
+    accountNumber: t.buyerAccountNumber,
+    accountName: t.buyerAccountName,
+    createdAt: t.updatedAt.toISOString(),
+    paidAt: t.refundPaidAt?.toISOString() ?? null,
   }));
 
   return (
@@ -198,6 +242,40 @@ export default async function AdminOverviewPage() {
           )}
           {paidPayoutsSerialized.map((p) => (
             <PayoutRequestCard key={p.id} {...p} />
+          ))}
+        </div>
+      </section>
+
+      <section>
+        <h2 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+          <Banknote className="h-4 w-4 text-amber-500" />
+          Pending Buyer Refunds
+        </h2>
+        <p className="mt-1 text-xs text-slate-500">
+          Paystack&apos;s automatic refund failed for these — settle manually
+          to the buyer&apos;s verified checkout bank details below, then mark paid.
+        </p>
+        <div className="mt-3 space-y-3">
+          {pendingRefundsSerialized.length === 0 && (
+            <p className="text-sm text-slate-500">No pending manual refunds.</p>
+          )}
+          {pendingRefundsSerialized.map((r) => (
+            <RefundRequestCard key={r.reference} {...r} />
+          ))}
+        </div>
+      </section>
+
+      <section>
+        <h2 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+          <Receipt className="h-4 w-4 text-emerald-500" />
+          Completed Refunds History
+        </h2>
+        <div className="mt-3 space-y-2">
+          {paidRefundsSerialized.length === 0 && (
+            <p className="text-sm text-slate-500">No completed manual refunds yet.</p>
+          )}
+          {paidRefundsSerialized.map((r) => (
+            <RefundRequestCard key={r.reference} {...r} />
           ))}
         </div>
       </section>

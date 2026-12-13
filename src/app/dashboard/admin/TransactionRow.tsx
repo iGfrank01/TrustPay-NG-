@@ -6,7 +6,9 @@ import { SlidersHorizontal } from "lucide-react";
 import {
   forceReleaseAction,
   forceRefundAction,
+  markRefundPaidAction,
   type OverrideState,
+  type MarkRefundPaidState,
 } from "@/app/actions/admin";
 import { SubmitButton } from "@/components/SubmitButton";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -26,6 +28,11 @@ export interface TransactionView {
   buyerName: string | null;
   hasDispute: boolean;
   createdAt: string;
+  buyerBankName: string | null;
+  buyerAccountNumber: string | null;
+  buyerAccountName: string | null;
+  refundStatus: string | null;
+  refundAmount: string | null;
 }
 
 const NON_TERMINAL: EscrowStatus[] = [
@@ -36,13 +43,20 @@ const NON_TERMINAL: EscrowStatus[] = [
 ];
 
 const initial: OverrideState = {};
+const initialRefundPaid: MarkRefundPaidState = {};
 
 export function TransactionRow({ order }: { order: TransactionView }) {
   const [open, setOpen] = useState(false);
   const [releaseState, releaseAction] = useActionState(forceReleaseAction, initial);
   const [refundState, refundAction] = useActionState(forceRefundAction, initial);
+  const [refundPaidState, refundPaidAction] = useActionState(
+    markRefundPaidAction,
+    initialRefundPaid
+  );
 
   const overridable = NON_TERMINAL.includes(order.status);
+  const refundPaid = refundPaidState.success || order.refundStatus === "PAID";
+  const refundPending = !refundPaid && order.refundStatus === "PENDING_MANUAL";
 
   return (
     <div className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-900/5 sm:p-5">
@@ -60,14 +74,45 @@ export function TransactionRow({ order }: { order: TransactionView }) {
             Fee {order.feePercentApplied}% ·{" "}
             {new Date(order.createdAt).toLocaleDateString("en-NG")}
           </p>
+          {order.buyerAccountNumber && (
+            <p className="mt-1 text-xs text-slate-400">
+              Refund bank: {order.buyerBankName} · {order.buyerAccountNumber} ·{" "}
+              {order.buyerAccountName}
+            </p>
+          )}
         </div>
         <div className="shrink-0 text-right">
           <StatusBadge status={order.status} />
           <p className="mt-1.5 text-sm font-bold text-slate-900">
             {formatNaira(order.totalPaid)}
           </p>
+          {refundPaid && order.refundStatus && (
+            <p className="mt-1 text-xs font-medium text-emerald-600">Refund paid</p>
+          )}
         </div>
       </div>
+
+      {refundPending && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 px-3 py-2 ring-1 ring-inset ring-amber-200">
+          <p className="text-xs text-amber-800">
+            Pending manual refund of {formatNaira(order.refundAmount ?? order.totalPaid)}{" "}
+            — Paystack&apos;s automatic refund failed. Settle to the buyer&apos;s
+            bank above, then mark it paid.
+          </p>
+          <form action={refundPaidAction}>
+            <input type="hidden" name="reference" value={order.reference} />
+            <SubmitButton
+              pendingText="Marking…"
+              className="bg-amber-600 text-xs text-white hover:bg-amber-700"
+            >
+              Mark Refund Paid
+            </SubmitButton>
+          </form>
+          {refundPaidState.error && (
+            <p className="w-full text-xs text-rose-600">{refundPaidState.error}</p>
+          )}
+        </div>
+      )}
 
       {overridable && (
         <div className="mt-3 border-t border-slate-100 pt-3">

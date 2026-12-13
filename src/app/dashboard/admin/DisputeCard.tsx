@@ -25,6 +25,9 @@ interface DisputeCardProps {
   deliveryFee: string;
   sellerName: string;
   dispatchProofUrl: string | null;
+  buyerBankName: string | null;
+  buyerAccountNumber: string | null;
+  buyerAccountName: string | null;
   dispute: {
     reason: string;
     description: string;
@@ -39,6 +42,9 @@ export function DisputeCard({
   deliveryFee,
   sellerName,
   dispatchProofUrl,
+  buyerBankName,
+  buyerAccountNumber,
+  buyerAccountName,
   dispute,
 }: DisputeCardProps) {
   const [sellerState, sellerAction] = useActionState(
@@ -78,7 +84,7 @@ export function DisputeCard({
         </span>
       </div>
 
-      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+      <div className="mt-4 grid gap-4 sm:grid-cols-3">
         <div>
           <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
             Seller&apos;s dispatch proof
@@ -117,6 +123,20 @@ export function DisputeCard({
             </ul>
           ) : (
             <p className="mt-1 text-sm text-slate-400">None attached</p>
+          )}
+        </div>
+        <div>
+          <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
+            Buyer&apos;s refund bank
+          </p>
+          {buyerAccountNumber ? (
+            <div className="mt-1 text-sm text-slate-600">
+              <p>{buyerBankName}</p>
+              <p className="font-mono text-xs">{buyerAccountNumber}</p>
+              <p className="text-xs text-slate-400">{buyerAccountName}</p>
+            </div>
+          ) : (
+            <p className="mt-1 text-sm text-slate-400">Not on file</p>
           )}
         </div>
       </div>

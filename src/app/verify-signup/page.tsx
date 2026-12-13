@@ -4,9 +4,9 @@ import { SignupOtpStep } from "@/components/SignupOtpStep";
 export default async function VerifySignupPage({
   searchParams,
 }: {
-  searchParams: Promise<{ email?: string; testOtp?: string }>;
+  searchParams: Promise<{ email?: string; testOtp?: string; deliveryError?: string }>;
 }) {
-  const { email, testOtp } = await searchParams;
+  const { email, testOtp, deliveryError } = await searchParams;
   const config = await getPlatformConfig();
 
   if (!email) {
@@ -33,6 +33,7 @@ export default async function VerifySignupPage({
         <SignupOtpStep
           email={email}
           initialTestOtp={testOtp}
+          initialDeliveryError={deliveryError}
           resendCooldownSeconds={config.signupOtpResendCooldownSeconds}
         />
       </div>

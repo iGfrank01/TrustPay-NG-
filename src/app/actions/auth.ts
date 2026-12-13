@@ -22,7 +22,7 @@ const PHONE_REGEX = /^(\+234|0)[789][01]\d{8}$/;
 async function sendAccountSignupOtp(
   user: User,
   config: PlatformConfig
-): Promise<{ testOtp?: string }> {
+): Promise<{ testOtp?: string; deliveryError?: string }> {
   const otp = generateWithdrawalOtp(); // same 6-digit generator, different purpose
   const signupOtpHash = await hashPassword(otp);
   const signupOtpExpiresAt = new Date(
@@ -34,7 +34,7 @@ async function sendAccountSignupOtp(
     data: { signupOtpHash, signupOtpExpiresAt },
   });
 
-  const { delivered } = await sendSignupOtp({
+  const { delivered, error } = await sendSignupOtp({
     email: user.email,
     phone: user.phone,
     otp,
@@ -43,7 +43,11 @@ async function sendAccountSignupOtp(
   });
 
   return {
-    testOtp: !delivered && process.env.NODE_ENV !== "production" ? otp : undefined,
+    // A real provider error (e.g. Resend's domain not verified) is shown to
+    // the user in every environment; the dev-only test code is only for the
+    // normal "no provider configured at all" case, never alongside an error.
+    testOtp: !delivered && !error && process.env.NODE_ENV !== "production" ? otp : undefined,
+    deliveryError: error,
   };
 }
 
@@ -89,6 +93,7 @@ export interface LoginState {
   pendingVerification?: boolean;
   email?: string;
   testOtp?: string;
+  deliveryError?: string;
 }
 
 /**
@@ -181,14 +186,19 @@ export async function loginSellerAction(
   // required) and a direct sign-in attempt on an existing-but-unverified
   // account (e.g. they closed the tab before entering the code last time).
   if (config.requireSignupOtp && !user.emailVerifiedAt) {
-    const { testOtp } = await sendAccountSignupOtp(user, config);
+    const { testOtp, deliveryError } = await sendAccountSignupOtp(user, config);
     if (isNewAccount) {
       // Stay on an inline state rather than redirecting, so the dev
       // test-OTP notice (when shown) isn't lost to a navigation.
-      return { pendingVerification: true, email: user.email, testOtp };
+      return { pendingVerification: true, email: user.email, testOtp, deliveryError };
     }
     const testOtpParam = testOtp ? `&testOtp=${encodeURIComponent(testOtp)}` : "";
-    redirect(`/verify-signup?email=${encodeURIComponent(user.email)}${testOtpParam}`);
+    const deliveryErrorParam = deliveryError
+      ? `&deliveryError=${encodeURIComponent(deliveryError)}`
+      : "";
+    redirect(
+      `/verify-signup?email=${encodeURIComponent(user.email)}${testOtpParam}${deliveryErrorParam}`
+    );
   }
 
   await createSession(user.id);
@@ -198,6 +208,7 @@ export async function loginSellerAction(
 export interface SignupOtpState {
   error?: string;
   testOtp?: string;
+  deliveryError?: string;
 }
 
 const verifySignupOtpSchema = z.object({
@@ -281,8 +292,8 @@ export async function resendSignupOtpAction(
     }
   }
 
-  const { testOtp } = await sendAccountSignupOtp(user, config);
-  return { testOtp };
+  const { testOtp, deliveryError } = await sendAccountSignupOtp(user, config);
+  return { testOtp, deliveryError };
 }
 
 // ---------------------------------------------------------------------------

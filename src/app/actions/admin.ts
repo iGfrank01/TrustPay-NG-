@@ -2,6 +2,7 @@
 
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getCurrentAdmin } from "@/lib/session";
 import {
@@ -20,6 +21,23 @@ import { hashPassword } from "@/lib/password";
 export interface ResolveDisputeState {
   error?: string;
   success?: boolean;
+}
+
+/**
+ * Queues a manual, buyer-bank-routed refund for an admin to settle
+ * out-of-band — used only when Paystack's automatic card refund
+ * (refundTransaction) has already failed, so a buyer-favor resolution never
+ * silently leaves the buyer unpaid.
+ */
+async function queueManualRefund(
+  tx: Prisma.TransactionClient,
+  transactionId: string,
+  amount: Prisma.Decimal
+): Promise<void> {
+  await tx.escrowTransaction.update({
+    where: { id: transactionId },
+    data: { refundStatus: "PENDING_MANUAL", refundAmount: amount },
+  });
 }
 
 const notesSchema = z.object({
@@ -56,15 +74,22 @@ export async function resolveDisputeForSellerAction(
   });
   if (!transaction) return { error: "Order not found" };
 
+  // PoD protection only refunds the item price — the seller keeps the
+  // delivery fee for the completed logistics leg.
+  let refundSucceeded = true;
   try {
     await refundTransaction(reference, nairaToKobo(transaction.itemAmount));
   } catch (err) {
     console.error("[resolveDisputeForSellerAction] Paystack refund failed", err);
+    refundSucceeded = false;
   }
 
   try {
     await prisma.$transaction(async (tx) => {
       await resolveDisputeForSeller(tx, transaction, adminNotes);
+      if (!refundSucceeded) {
+        await queueManualRefund(tx, transaction.id, transaction.itemAmount);
+      }
       await logAdminAction(tx, {
         adminId: admin.id,
         action: "RESOLVE_DISPUTE_POD_PROTECTION",
@@ -173,6 +198,51 @@ export async function markPayoutPaidAction(
   return { success: true };
 }
 
+export interface MarkRefundPaidState {
+  error?: string;
+  success?: boolean;
+}
+
+/** Admin confirms a queued PENDING_MANUAL buyer refund was paid out-of-band
+ *  to the buyer's verified checkout bank details. */
+export async function markRefundPaidAction(
+  _prevState: MarkRefundPaidState,
+  formData: FormData
+): Promise<MarkRefundPaidState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+
+  const reference = formData.get("reference");
+  if (typeof reference !== "string" || !reference) {
+    return { error: "Invalid order" };
+  }
+
+  const transaction = await prisma.escrowTransaction.findUnique({ where: { reference } });
+  if (!transaction) return { error: "Order not found" };
+  if (transaction.refundStatus === "PAID") return { success: true };
+  if (transaction.refundStatus !== "PENDING_MANUAL") {
+    return { error: "This order has no pending manual refund" };
+  }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.escrowTransaction.update({
+      where: { reference },
+      data: { refundStatus: "PAID", refundPaidAt: new Date() },
+    });
+    await logAdminAction(tx, {
+      adminId: admin.id,
+      action: "MARK_REFUND_PAID",
+      targetType: "EscrowTransaction",
+      targetId: transaction.id,
+      previousValue: { refundStatus: "PENDING_MANUAL" },
+      newValue: { refundStatus: "PAID" },
+    });
+  });
+
+  revalidatePath("/dashboard/admin", "layout");
+  return { success: true };
+}
+
 /** Item was wrong or damaged -> buyer gets a full refund, seller gets nothing. */
 export async function resolveDisputeForBuyerAction(
   _prevState: ResolveDisputeState,
@@ -195,15 +265,20 @@ export async function resolveDisputeForBuyerAction(
   });
   if (!transaction) return { error: "Order not found" };
 
+  let refundSucceeded = true;
   try {
     await refundTransaction(reference);
   } catch (err) {
     console.error("[resolveDisputeForBuyerAction] Paystack refund failed", err);
+    refundSucceeded = false;
   }
 
   try {
     await prisma.$transaction(async (tx) => {
       await resolveDisputeForBuyer(tx, transaction, adminNotes);
+      if (!refundSucceeded) {
+        await queueManualRefund(tx, transaction.id, transaction.totalPaid);
+      }
       await logAdminAction(tx, {
         adminId: admin.id,
         action: "RESOLVE_DISPUTE_REFUND_BUYER",
@@ -297,15 +372,20 @@ export async function forceRefundAction(
   const transaction = await prisma.escrowTransaction.findUnique({ where: { reference } });
   if (!transaction) return { error: "Order not found" };
 
+  let refundSucceeded = true;
   try {
     await refundTransaction(reference);
   } catch (err) {
     console.error("[forceRefundAction] Paystack refund failed", err);
+    refundSucceeded = false;
   }
 
   try {
     await prisma.$transaction(async (tx) => {
       await forceRefundFunds(tx, transaction, adminNotes);
+      if (!refundSucceeded) {
+        await queueManualRefund(tx, transaction.id, transaction.totalPaid);
+      }
       await logAdminAction(tx, {
         adminId: admin.id,
         action: "FORCE_REFUND",

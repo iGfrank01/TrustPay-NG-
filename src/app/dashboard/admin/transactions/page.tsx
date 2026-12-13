@@ -22,6 +22,11 @@ export default async function AdminTransactionsPage() {
     buyerName: t.buyer?.fullName ?? t.buyerName ?? null,
     hasDispute: Boolean(t.dispute),
     createdAt: t.createdAt.toISOString(),
+    buyerBankName: t.buyerBankName,
+    buyerAccountNumber: t.buyerAccountNumber,
+    buyerAccountName: t.buyerAccountName,
+    refundStatus: t.refundStatus,
+    refundAmount: t.refundAmount?.toString() ?? null,
   }));
 
   return (

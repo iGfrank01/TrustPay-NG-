@@ -32,6 +32,7 @@ export function LoginForm({
       <SignupOtpStep
         email={state.email}
         initialTestOtp={state.testOtp}
+        initialDeliveryError={state.deliveryError}
         resendCooldownSeconds={signupOtpResendCooldownSeconds}
       />
     );

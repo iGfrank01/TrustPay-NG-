@@ -1,0 +1,8 @@
+ALTER TABLE "escrow_transactions"
+  ADD COLUMN IF NOT EXISTS "buyerBankCode" TEXT,
+  ADD COLUMN IF NOT EXISTS "buyerBankName" TEXT,
+  ADD COLUMN IF NOT EXISTS "buyerAccountNumber" TEXT,
+  ADD COLUMN IF NOT EXISTS "buyerAccountName" TEXT,
+  ADD COLUMN IF NOT EXISTS "refundStatus" TEXT,
+  ADD COLUMN IF NOT EXISTS "refundAmount" DECIMAL(12,2),
+  ADD COLUMN IF NOT EXISTS "refundPaidAt" TIMESTAMP(3);

@@ -121,6 +121,23 @@ model EscrowTransaction {
   deliveryAddress       String?
   buyerPhone            String?
 
+  // Buyer's own, Paystack-verified bank account — captured at checkout so a
+  // refund can only ever be routed back to an account in the buyer's own
+  // name, never a third party's. Required before a buyer can pay.
+  buyerBankCode      String?
+  buyerBankName      String?
+  buyerAccountNumber String?
+  buyerAccountName   String?
+
+  // Fallback manual-refund queue: set only when Paystack's automatic card
+  // refund (refundTransaction) fails during a buyer-favor dispute resolution
+  // or a force-refund — null | "PENDING_MANUAL" | "PAID". The amount is
+  // snapshotted since it differs by resolution path (PoD protection refunds
+  // only itemAmount; a full refund repays totalPaid).
+  refundStatus String?
+  refundAmount Decimal?  @db.Decimal(12, 2)
+  refundPaidAt DateTime?
+
   productLinkId String? // set when this order was spawned from a reusable /buy/[slug] ProductLink rather than a one-time seller-created link
   productLink   ProductLink? @relation(fields: [productLinkId], references: [id])
 

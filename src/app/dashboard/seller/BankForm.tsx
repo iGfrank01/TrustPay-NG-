@@ -114,6 +114,11 @@ export function BankForm({
             Enter the 6-digit code sent to your registered email/phone to
             confirm this withdrawal.
           </p>
+          {otpState.deliveryError && (
+            <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700 ring-1 ring-inset ring-rose-600/20">
+              {otpState.deliveryError}
+            </p>
+          )}
           {otpState.testOtp && (
             <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 ring-1 ring-inset ring-amber-600/20">
               Test mode (no email/SMS provider configured) — your code is{" "}
