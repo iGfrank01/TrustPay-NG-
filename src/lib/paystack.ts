@@ -168,11 +168,29 @@ export interface ResolveAccountResult {
   account_name: string;
 }
 
+/** Paystack's documented test-mode-only bank code — never a real bank, and
+ *  only recognized by Paystack itself in sk_test_ mode. */
+export const TEST_BANK_CODE = "001";
+
+export function isPaystackTestMode(): boolean {
+  return Boolean(process.env.PAYSTACK_SECRET_KEY?.startsWith("sk_test_"));
+}
+
 /** Resolves a bank account number to an account name, for KYC / payout setup. */
 export function resolveAccountNumber(
   accountNumber: string,
   bankCode: string
 ): Promise<ResolveAccountResult> {
+  // Paystack caps live bank-resolve lookups at 3/day even in test mode. The
+  // "001" test bank code lets local/staging checkout testing continue
+  // without hitting that cap — this branch is unreachable once
+  // PAYSTACK_SECRET_KEY is switched to sk_live_.
+  if (bankCode === TEST_BANK_CODE && isPaystackTestMode()) {
+    return Promise.resolve({
+      account_number: accountNumber,
+      account_name: "Paystack Test Bank Account",
+    });
+  }
   return paystackRequest<ResolveAccountResult>(
     `/bank/resolve?account_number=${encodeURIComponent(
       accountNumber
@@ -187,7 +205,11 @@ export interface BankListItem {
 
 /** Lists Nigerian banks for the seller's bank-details form. */
 export async function listBanks(): Promise<BankListItem[]> {
-  return paystackRequest<BankListItem[]>("/bank?country=nigeria&currency=NGN");
+  const banks = await paystackRequest<BankListItem[]>("/bank?country=nigeria&currency=NGN");
+  if (isPaystackTestMode()) {
+    return [{ code: TEST_BANK_CODE, name: "Paystack Test Bank (001)" }, ...banks];
+  }
+  return banks;
 }
 
 export interface RefundResult {

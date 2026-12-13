@@ -14,6 +14,11 @@ import type { BankListItem } from "@/lib/paystack";
 
 const initialState: CheckoutState = {};
 
+// Mirrors TEST_BANK_CODE in src/lib/paystack.ts (kept as a literal here rather
+// than imported, since that module pulls in Node's `crypto` and isn't safe to
+// bundle into a client component).
+const TEST_BANK_CODE = "001";
+
 export function CheckoutForm({
   reference,
   banks,
@@ -69,9 +74,13 @@ export function CheckoutForm({
     };
   }, [bankCode, accountNumber]);
 
+  // The "001" Paystack Test Bank only ever appears in this list in test mode
+  // (lib/paystack.ts's listBanks) and always resolves to a fixed stub name,
+  // so it can never genuinely match a real buyer's name — skip the check.
   const nameMismatch =
     resolvedAccountName !== null &&
     buyerName.trim().length > 0 &&
+    bankCode !== TEST_BANK_CODE &&
     !namesMatch(buyerName, resolvedAccountName);
 
   const error = payState.error || devState.error;

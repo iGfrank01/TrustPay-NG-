@@ -47,6 +47,8 @@ import {
   createTransferRecipient,
   initiateTransfer,
   refundTransaction,
+  TEST_BANK_CODE,
+  isPaystackTestMode,
 } from "@/lib/paystack";
 
 const MAX_REFERENCE_RETRIES = 5;
@@ -283,7 +285,11 @@ async function saveBuyerDetails(formData: FormData) {
     };
   }
 
-  if (!namesMatch(buyerName, buyerAccountName)) {
+  // "001" only ever resolves (above) in Paystack test mode, to a fixed stub
+  // name that can never genuinely match a real buyer's name — skip the
+  // strict check there so local/staging checkout testing isn't blocked.
+  const isTestBank = buyerBankCode === TEST_BANK_CODE && isPaystackTestMode();
+  if (!isTestBank && !namesMatch(buyerName, buyerAccountName)) {
     return {
       error:
         "Your full name must match the verified bank account name so refunds can only be sent back to you.",
