@@ -211,6 +211,7 @@ model PlatformConfig {
   allowNewSignups            Boolean  @default(true)
   payoutsEnabled             Boolean  @default(true)
   requireBankVerification    Boolean  @default(true)
+  referralsEnabled           Boolean  @default(true) // master switch for the affiliate/referral program
   referralBonusKobo          Int      @default(0) // flat bonus credited per active vendor a seller refers (0 = disabled)
   referralCommissionPercent  Float    @default(0) // ongoing % of a referred vendor's escrow fees (0 = disabled)
   announcementBanner         String?

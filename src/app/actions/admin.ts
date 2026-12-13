@@ -15,6 +15,7 @@ import { refundTransaction } from "@/lib/paystack";
 import { nairaToKobo, koboToNaira } from "@/lib/money";
 import { getPlatformConfig, revalidatePlatformConfig } from "@/lib/config";
 import { logAdminAction } from "@/lib/audit";
+import { hashPassword } from "@/lib/password";
 
 export interface ResolveDisputeState {
   error?: string;
@@ -80,7 +81,7 @@ export async function resolveDisputeForSellerAction(
     };
   }
 
-  revalidatePath("/dashboard/admin");
+  revalidatePath("/dashboard/admin", "layout");
   return { success: true };
 }
 
@@ -129,7 +130,7 @@ export async function resolveDisputeReleaseToSellerAction(
     };
   }
 
-  revalidatePath("/dashboard/admin");
+  revalidatePath("/dashboard/admin", "layout");
   return { success: true };
 }
 
@@ -168,7 +169,7 @@ export async function markPayoutPaidAction(
     });
   });
 
-  revalidatePath("/dashboard/admin");
+  revalidatePath("/dashboard/admin", "layout");
   return { success: true };
 }
 
@@ -219,7 +220,7 @@ export async function resolveDisputeForBuyerAction(
     };
   }
 
-  revalidatePath("/dashboard/admin");
+  revalidatePath("/dashboard/admin", "layout");
   return { success: true };
 }
 
@@ -273,7 +274,7 @@ export async function forceReleaseAction(
     return { error: err instanceof Error ? err.message : "Could not force-release" };
   }
 
-  revalidatePath("/dashboard/admin");
+  revalidatePath("/dashboard/admin", "layout");
   return { success: true };
 }
 
@@ -319,7 +320,7 @@ export async function forceRefundAction(
     return { error: err instanceof Error ? err.message : "Could not force-refund" };
   }
 
-  revalidatePath("/dashboard/admin");
+  revalidatePath("/dashboard/admin", "layout");
   return { success: true };
 }
 
@@ -364,7 +365,7 @@ export async function verifyVendorAction(
     });
   });
 
-  revalidatePath("/dashboard/admin");
+  revalidatePath("/dashboard/admin", "layout");
   return { success: true };
 }
 
@@ -415,7 +416,7 @@ export async function setCustomFeeAction(
     });
   });
 
-  revalidatePath("/dashboard/admin");
+  revalidatePath("/dashboard/admin", "layout");
   return { success: true };
 }
 
@@ -481,7 +482,7 @@ export async function adjustWalletAction(
     });
   });
 
-  revalidatePath("/dashboard/admin");
+  revalidatePath("/dashboard/admin", "layout");
   return { success: true };
 }
 
@@ -524,7 +525,7 @@ export async function suspendUserAction(
     });
   });
 
-  revalidatePath("/dashboard/admin");
+  revalidatePath("/dashboard/admin", "layout");
   return { success: true };
 }
 
@@ -556,7 +557,7 @@ export async function unsuspendUserAction(
     });
   });
 
-  revalidatePath("/dashboard/admin");
+  revalidatePath("/dashboard/admin", "layout");
   return { success: true };
 }
 
@@ -660,7 +661,116 @@ export async function updatePlatformConfigAction(
   });
 
   revalidatePlatformConfig();
-  revalidatePath("/dashboard/admin");
+  revalidatePath("/dashboard/admin", "layout");
   revalidatePath("/");
   return { success: true };
+}
+
+// ---------------------------------------------------------------------------
+// Tab 6 — Affiliate & Referral Settings
+// ---------------------------------------------------------------------------
+
+export interface AffiliateConfigState {
+  error?: string;
+  success?: boolean;
+}
+
+const affiliateConfigSchema = z.object({
+  referralsEnabled: z.coerce.boolean(),
+  referralBonusKobo: z.coerce.number().int().min(0),
+  referralCommissionPercent: z.coerce.number().min(0).max(100),
+});
+
+export async function updateAffiliateConfigAction(
+  _prevState: AffiliateConfigState,
+  formData: FormData
+): Promise<AffiliateConfigState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+
+  const parsed = affiliateConfigSchema.safeParse({
+    referralsEnabled: formData.get("referralsEnabled") === "on",
+    referralBonusKobo: formData.get("referralBonusKobo"),
+    referralCommissionPercent: formData.get("referralCommissionPercent"),
+  });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+
+  const before = await getPlatformConfig();
+
+  await prisma.$transaction(async (tx) => {
+    await tx.platformConfig.upsert({
+      where: { id: "default" },
+      create: { id: "default", ...parsed.data },
+      update: parsed.data,
+    });
+    await logAdminAction(tx, {
+      adminId: admin.id,
+      action: "UPDATE_AFFILIATE_CONFIG",
+      targetType: "PlatformConfig",
+      targetId: "default",
+      previousValue: {
+        referralsEnabled: before.referralsEnabled,
+        referralBonusKobo: before.referralBonusKobo,
+        referralCommissionPercent: before.referralCommissionPercent,
+      },
+      newValue: parsed.data,
+    });
+  });
+
+  revalidatePlatformConfig();
+  revalidatePath("/dashboard/admin", "layout");
+  revalidatePath("/dashboard/seller/referrals");
+  return { success: true };
+}
+
+// ---------------------------------------------------------------------------
+// User detail: Reset Password
+// ---------------------------------------------------------------------------
+
+export interface ResetPasswordState {
+  error?: string;
+  newPassword?: string;
+}
+
+function generateTempPassword(): string {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+  let out = "";
+  for (let i = 0; i < 12; i++) {
+    out += alphabet[Math.floor(Math.random() * alphabet.length)];
+  }
+  return out;
+}
+
+/** Generates a fresh temporary password for a seller/admin account and shows it once to the admin. */
+export async function resetUserPasswordAction(
+  _prevState: ResetPasswordState,
+  formData: FormData
+): Promise<ResetPasswordState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+
+  const parsed = userIdSchema.safeParse({ userId: formData.get("userId") });
+  if (!parsed.success) return { error: "Invalid user" };
+
+  const target = await prisma.user.findUnique({ where: { id: parsed.data.userId } });
+  if (!target) return { error: "User not found" };
+
+  const newPassword = generateTempPassword();
+  const passwordHash = await hashPassword(newPassword);
+
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({ where: { id: target.id }, data: { passwordHash } });
+    await logAdminAction(tx, {
+      adminId: admin.id,
+      action: "RESET_PASSWORD",
+      targetType: "User",
+      targetId: target.id,
+      notes: "Admin generated a new temporary password",
+    });
+  });
+
+  revalidatePath(`/dashboard/admin/users/${target.id}`);
+  return { newPassword };
 }

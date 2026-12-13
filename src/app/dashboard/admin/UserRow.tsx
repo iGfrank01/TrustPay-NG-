@@ -1,14 +1,16 @@
 "use client";
 
 import { useActionState, useState } from "react";
-import { BadgeCheck, ShieldOff, Wallet as WalletIcon, Percent } from "lucide-react";
+import { BadgeCheck, ShieldOff, Wallet as WalletIcon, Percent, KeyRound } from "lucide-react";
 import {
   verifyVendorAction,
   setCustomFeeAction,
   suspendUserAction,
   unsuspendUserAction,
   adjustWalletAction,
+  resetUserPasswordAction,
   type UserActionState,
+  type ResetPasswordState,
 } from "@/app/actions/admin";
 import { SubmitButton } from "@/components/SubmitButton";
 import { formatNaira } from "@/lib/money";
@@ -43,6 +45,7 @@ export interface UserView {
 }
 
 const initial: UserActionState = {};
+const initialReset: ResetPasswordState = {};
 
 function initials(name: string): string {
   const parts = name.trim().split(/\s+/);
@@ -79,6 +82,7 @@ export function UserRow({ user }: { user: UserView }) {
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [feeOpen, setFeeOpen] = useState(false);
   const [suspendOpen, setSuspendOpen] = useState(false);
+  const [resetOpen, setResetOpen] = useState(false);
 
   const [verifyState, verifyAction] = useActionState(verifyVendorAction, initial);
   const [feeState, feeAction] = useActionState(setCustomFeeAction, initial);
@@ -88,13 +92,18 @@ export function UserRow({ user }: { user: UserView }) {
     initial
   );
   const [adjustState, adjustAction] = useActionState(adjustWalletAction, initial);
+  const [resetState, resetAction] = useActionState(
+    resetUserPasswordAction,
+    initialReset
+  );
 
   const anyError =
     verifyState.error ||
     feeState.error ||
     suspendState.error ||
     unsuspendState.error ||
-    adjustState.error;
+    adjustState.error ||
+    resetState.error;
 
   return (
     <div className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-900/5 sm:p-5">
@@ -188,7 +197,7 @@ export function UserRow({ user }: { user: UserView }) {
         )}
 
         {user.isSuspended ? (
-          <form action={unsuspendAction} className="col-span-2 sm:col-span-1">
+          <form action={unsuspendAction}>
             <input type="hidden" name="userId" value={user.id} />
             <button
               type="submit"
@@ -203,6 +212,11 @@ export function UserRow({ user }: { user: UserView }) {
             Suspend
           </ActionButton>
         )}
+
+        <ActionButton onClick={() => setResetOpen((v) => !v)}>
+          <KeyRound className="h-3.5 w-3.5" />
+          Reset Password
+        </ActionButton>
       </div>
 
       {anyError && <p className="mt-2 text-xs text-rose-600">{anyError}</p>}
@@ -292,6 +306,35 @@ export function UserRow({ user }: { user: UserView }) {
             Confirm Suspend
           </SubmitButton>
         </form>
+      )}
+
+      {resetOpen && (
+        <div className="mt-3 space-y-2 rounded-xl bg-slate-50 p-3 ring-1 ring-slate-200">
+          {resetState.newPassword ? (
+            <div className="rounded-lg bg-amber-50 p-2.5 ring-1 ring-amber-200">
+              <p className="text-[11px] font-medium text-amber-800">
+                New temporary password (shown once — copy it now):
+              </p>
+              <p className="mt-1 select-all font-mono text-sm font-bold tracking-wide text-amber-900">
+                {resetState.newPassword}
+              </p>
+            </div>
+          ) : (
+            <form action={resetAction} className="flex items-center gap-2">
+              <input type="hidden" name="userId" value={user.id} />
+              <p className="flex-1 text-[11px] text-slate-500">
+                Generates a new random password for this account. Share it with
+                the user securely — it won&apos;t be shown again.
+              </p>
+              <SubmitButton
+                pendingText="Resetting…"
+                className="w-auto px-3 py-1.5 text-xs"
+              >
+                Generate New Password
+              </SubmitButton>
+            </form>
+          )}
+        </div>
       )}
 
       {walletOpen && (

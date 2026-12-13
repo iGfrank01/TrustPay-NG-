@@ -12,6 +12,18 @@ export default async function SellerReferralsPage() {
   if (!seller) redirect("/login");
 
   const config = await getPlatformConfig();
+
+  if (!config.referralsEnabled) {
+    return (
+      <div className="mx-auto w-full max-w-md">
+        <h1 className="text-xl font-semibold text-slate-900">Refer &amp; Earn</h1>
+        <p className="mt-4 rounded-2xl bg-white p-6 text-sm text-slate-500 shadow-sm ring-1 ring-slate-900/5">
+          The affiliate program is currently paused. Check back soon.
+        </p>
+      </div>
+    );
+  }
+
   const [referralCode, appOrigin] = await Promise.all([
     ensureReferralCode(seller.id, seller.referralCode),
     getAppOrigin(),
