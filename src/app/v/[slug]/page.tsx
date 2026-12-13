@@ -7,6 +7,8 @@ import { prisma } from "@/lib/prisma";
 import { getPlatformConfig } from "@/lib/config";
 import { formatNaira } from "@/lib/money";
 import { waLink } from "@/lib/whatsapp";
+import { OrderPageHeader } from "@/components/OrderPageHeader";
+import { SellerConversionCard } from "@/components/SellerConversionCard";
 import { SellerTrustBadge } from "@/app/pay/[reference]/SellerTrustBadge";
 
 const FUNDED_OR_LATER = [
@@ -110,10 +112,7 @@ export default async function VendorStorefrontPage({
 
   return (
     <div className="mx-auto w-full max-w-md pb-10">
-      <div className="border-b border-slate-100 px-4 py-6 text-center">
-        {/* eslint-disable-next-line @next/next/no-img-element -- static vector logo, next/image's optimizer rejects SVG */}
-        <img src="/logo.svg" alt={config.platformName} className="mx-auto h-6 w-auto" />
-      </div>
+      <OrderPageHeader platformName={config.platformName} />
 
       <div className="px-4 py-6">
         <div className="rounded-2xl bg-white p-6 text-center shadow-sm ring-1 ring-slate-900/5">
@@ -219,6 +218,8 @@ export default async function VendorStorefrontPage({
           Every purchase here is protected by {config.platformName} escrow — funds are only
           released to the seller after you confirm delivery.
         </p>
+
+        <SellerConversionCard allowNewSignups={config.allowNewSignups} />
       </div>
     </div>
   );

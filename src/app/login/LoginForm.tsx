@@ -22,7 +22,9 @@ export function LoginForm({
   const [state, formAction] = useActionState(loginSellerAction, initialState);
   const searchParams = useSearchParams();
   const ref = searchParams.get("ref");
-  const [mode, setMode] = useState<Mode>(ref ? "signup" : "signin");
+  const [mode, setMode] = useState<Mode>(
+    ref || searchParams.get("mode") === "signup" ? "signup" : "signin"
+  );
   const [showPassword, setShowPassword] = useState(false);
 
   if (state.pendingVerification && state.email) {

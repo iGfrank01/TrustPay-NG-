@@ -7,6 +7,7 @@ import { verifyPaymentOnRedirect } from "@/lib/verify-redirect";
 import { getPlatformConfig } from "@/lib/config";
 import { getAppOrigin } from "@/lib/url";
 import { OrderPageHeader } from "@/components/OrderPageHeader";
+import { SellerConversionCard } from "@/components/SellerConversionCard";
 import { CheckoutForm } from "./CheckoutForm";
 import { Tracker } from "./Tracker";
 import { SellerTrustBadge } from "./SellerTrustBadge";
@@ -169,6 +170,8 @@ export default async function PayPage({
           />
         )}
       </div>
+
+      <SellerConversionCard allowNewSignups={config.allowNewSignups} />
       </div>
     </div>
   );

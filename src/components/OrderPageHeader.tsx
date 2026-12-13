@@ -25,8 +25,8 @@ export async function OrderPageHeader({ platformName }: { platformName: string }
           </Link>
         ) : (
           <Link
-            href="/login"
-            className="text-sm font-semibold text-brand hover:text-brand-dark"
+            href="/login?mode=signup"
+            className="rounded-full bg-brand px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-dark"
           >
             Sell with TrustPay →
           </Link>
