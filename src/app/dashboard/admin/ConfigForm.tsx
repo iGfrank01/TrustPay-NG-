@@ -22,6 +22,9 @@ export interface ConfigView {
   autoReleaseHours: number;
   payoutSlaHours: number;
   allowNewSignups: boolean;
+  requireSignupOtp: boolean;
+  signupOtpExpiryMinutes: number;
+  signupOtpResendCooldownSeconds: number;
   payoutsEnabled: boolean;
   requireBankVerification: boolean;
   allowDepositMode: boolean;
@@ -168,13 +171,33 @@ export function ConfigForm({ config }: { config: ConfigView }) {
         />
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-2">
         <Toggle label="New signups" name="allowNewSignups" defaultChecked={config.allowNewSignups} />
+        <Toggle
+          label="Require sign-up OTP verification"
+          name="requireSignupOtp"
+          defaultChecked={config.requireSignupOtp}
+        />
         <Toggle label="Withdrawals enabled" name="payoutsEnabled" defaultChecked={config.payoutsEnabled} />
         <Toggle
           label="Require bank verification"
           name="requireBankVerification"
           defaultChecked={config.requireBankVerification}
+        />
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field
+          label="Sign-up OTP expiry (minutes)"
+          name="signupOtpExpiryMinutes"
+          type="number"
+          defaultValue={config.signupOtpExpiryMinutes}
+        />
+        <Field
+          label="Sign-up OTP resend cooldown (seconds)"
+          name="signupOtpResendCooldownSeconds"
+          type="number"
+          defaultValue={config.signupOtpResendCooldownSeconds}
         />
       </div>
 

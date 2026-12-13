@@ -3,13 +3,74 @@
 import { z } from "zod";
 import { randomBytes } from "crypto";
 import { redirect } from "next/navigation";
+import { Prisma, type User } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createSession, destroySession } from "@/lib/session";
 import { hashPassword, verifyPassword } from "@/lib/password";
-import { getPlatformConfig } from "@/lib/config";
-import { sendPasswordResetLink } from "@/lib/notify";
+import { getPlatformConfig, type PlatformConfig } from "@/lib/config";
+import { sendPasswordResetLink, sendSignupOtp } from "@/lib/notify";
+import { normalizeNigerianPhone } from "@/lib/phone";
+import { generateWithdrawalOtp } from "@/lib/otp";
+import { koboToNaira } from "@/lib/money";
 
 const PHONE_REGEX = /^(\+234|0)[789][01]\d{8}$/;
+
+/** Generates, hashes and stores a fresh sign-up OTP, then sends it — shared
+ *  by both the sign-up path and a direct sign-in attempt on an as-yet
+ *  unverified account. Expiry is config-driven (same pattern as the
+ *  withdrawal OTP's withdrawalOtpExpiryMinutes). */
+async function sendAccountSignupOtp(
+  user: User,
+  config: PlatformConfig
+): Promise<{ testOtp?: string }> {
+  const otp = generateWithdrawalOtp(); // same 6-digit generator, different purpose
+  const signupOtpHash = await hashPassword(otp);
+  const signupOtpExpiresAt = new Date(
+    Date.now() + config.signupOtpExpiryMinutes * 60 * 1000
+  );
+
+  await prisma.user.update({
+    where: { id: user.id },
+    data: { signupOtpHash, signupOtpExpiresAt },
+  });
+
+  const { delivered } = await sendSignupOtp({
+    email: user.email,
+    phone: user.phone,
+    otp,
+    platformName: config.platformName,
+    expiryMinutes: config.signupOtpExpiryMinutes,
+  });
+
+  return {
+    testOtp: !delivered && process.env.NODE_ENV !== "production" ? otp : undefined,
+  };
+}
+
+/** Credits a referrer's one-time signup bonus. Naturally idempotent: only
+ *  ever called from the moment emailVerifiedAt transitions null -> set. */
+async function creditReferralSignupBonus(
+  tx: Prisma.TransactionClient,
+  referrerId: string
+): Promise<void> {
+  const config = await getPlatformConfig();
+  if (config.referralBonusKobo <= 0) return;
+
+  const bonus = koboToNaira(config.referralBonusKobo);
+  const referrer = await tx.user.update({
+    where: { id: referrerId },
+    data: { walletBalance: { increment: bonus } },
+  });
+  await tx.ledgerEntry.create({
+    data: {
+      userId: referrerId,
+      type: "CREDIT",
+      amount: bonus,
+      balanceAfter: referrer.walletBalance,
+      description: "Referral signup bonus",
+    },
+  });
+}
 
 // phone/fullName/businessName are only required on the sign-up path (an
 // email that doesn't already belong to a seller) — the sign-in form the
@@ -25,6 +86,9 @@ const loginSchema = z.object({
 
 export interface LoginState {
   error?: string;
+  pendingVerification?: boolean;
+  email?: string;
+  testOtp?: string;
 }
 
 /**
@@ -51,8 +115,10 @@ export async function loginSellerAction(
   }
 
   const { email, password, phone, fullName, businessName, ref } = parsed.data;
+  const config = await getPlatformConfig();
 
   let user = await prisma.user.findUnique({ where: { email } });
+  let isNewAccount = false;
 
   if (user) {
     if (user.role !== "SELLER") {
@@ -61,7 +127,6 @@ export async function loginSellerAction(
     const valid = await verifyPassword(password, user.passwordHash);
     if (!valid) return { error: "Incorrect password" };
     if (user.isSuspended) {
-      const config = await getPlatformConfig();
       return {
         error:
           user.suspendedReason ??
@@ -69,7 +134,6 @@ export async function loginSellerAction(
       };
     }
   } else {
-    const config = await getPlatformConfig();
     if (!config.allowNewSignups) {
       return { error: "New sign-ups are temporarily closed. Please check back later." };
     }
@@ -81,7 +145,8 @@ export async function loginSellerAction(
       return { error: "Enter your full name" };
     }
 
-    const phoneTaken = await prisma.user.findUnique({ where: { phone } });
+    const normalizedPhone = normalizeNigerianPhone(phone);
+    const phoneTaken = await prisma.user.findUnique({ where: { phone: normalizedPhone } });
     if (phoneTaken) {
       return { error: "That phone number is already registered to another account" };
     }
@@ -97,17 +162,127 @@ export async function loginSellerAction(
       data: {
         email,
         passwordHash,
-        phone,
+        phone: normalizedPhone,
         fullName,
         businessName,
         role: "SELLER",
         referredById,
+        emailVerifiedAt: config.requireSignupOtp ? null : new Date(),
       },
     });
+    isNewAccount = true;
+
+    if (!config.requireSignupOtp && referredById) {
+      await prisma.$transaction((tx) => creditReferralSignupBonus(tx, referredById!));
+    }
+  }
+
+  // Gate on verification — covers both a brand-new signup (when OTP is
+  // required) and a direct sign-in attempt on an existing-but-unverified
+  // account (e.g. they closed the tab before entering the code last time).
+  if (config.requireSignupOtp && !user.emailVerifiedAt) {
+    const { testOtp } = await sendAccountSignupOtp(user, config);
+    if (isNewAccount) {
+      // Stay on an inline state rather than redirecting, so the dev
+      // test-OTP notice (when shown) isn't lost to a navigation.
+      return { pendingVerification: true, email: user.email, testOtp };
+    }
+    const testOtpParam = testOtp ? `&testOtp=${encodeURIComponent(testOtp)}` : "";
+    redirect(`/verify-signup?email=${encodeURIComponent(user.email)}${testOtpParam}`);
   }
 
   await createSession(user.id);
   redirect("/dashboard/seller");
+}
+
+export interface SignupOtpState {
+  error?: string;
+  testOtp?: string;
+}
+
+const verifySignupOtpSchema = z.object({
+  email: z.string().email("Enter a valid email"),
+  otp: z.string().length(6, "Enter the 6-digit code"),
+});
+
+/** Confirms a sign-up/sign-in OTP, activates the account, credits any
+ *  pending referral bonus, and starts the session. */
+export async function verifySignupOtpAction(
+  _prevState: SignupOtpState,
+  formData: FormData
+): Promise<SignupOtpState> {
+  const parsed = verifySignupOtpSchema.safeParse({
+    email: formData.get("email"),
+    otp: formData.get("otp"),
+  });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+  const { email, otp } = parsed.data;
+
+  const user = await prisma.user.findUnique({ where: { email } });
+  if (!user || !user.signupOtpHash || !user.signupOtpExpiresAt) {
+    return { error: "No pending verification found for this email. Please sign up again." };
+  }
+  if (user.signupOtpExpiresAt < new Date()) {
+    return { error: "This code has expired. Tap Resend Code to get a new one." };
+  }
+  const valid = await verifyPassword(otp, user.signupOtpHash);
+  if (!valid) return { error: "Incorrect code. Please try again." };
+
+  await prisma.$transaction(async (tx) => {
+    const verified = await tx.user.update({
+      where: { id: user.id },
+      data: { emailVerifiedAt: new Date(), signupOtpHash: null, signupOtpExpiresAt: null },
+    });
+    if (verified.referredById) {
+      await creditReferralSignupBonus(tx, verified.referredById);
+    }
+  });
+
+  await createSession(user.id);
+  redirect(user.role === "ADMIN" ? "/dashboard/admin" : "/dashboard/seller");
+}
+
+const resendSignupOtpSchema = z.object({
+  email: z.string().email("Enter a valid email"),
+});
+
+/** Resends a fresh sign-up OTP, enforcing the cooldown server-side (derived
+ *  from the stored expiry rather than a separate "last sent" column). */
+export async function resendSignupOtpAction(
+  _prevState: SignupOtpState,
+  formData: FormData
+): Promise<SignupOtpState> {
+  const parsed = resendSignupOtpSchema.safeParse({ email: formData.get("email") });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+
+  const user = await prisma.user.findUnique({ where: { email: parsed.data.email } });
+  if (!user) {
+    return { error: "No pending verification found for this email. Please sign up again." };
+  }
+  if (user.emailVerifiedAt) {
+    return { error: "This account is already verified. Please sign in." };
+  }
+
+  const config = await getPlatformConfig();
+
+  if (user.signupOtpExpiresAt) {
+    const cooldownRemaining =
+      user.signupOtpExpiresAt.getTime() -
+      Date.now() -
+      (config.signupOtpExpiryMinutes * 60 * 1000 - config.signupOtpResendCooldownSeconds * 1000);
+    if (cooldownRemaining > 0) {
+      return {
+        error: `Please wait ${Math.ceil(cooldownRemaining / 1000)}s before requesting a new code.`,
+      };
+    }
+  }
+
+  const { testOtp } = await sendAccountSignupOtp(user, config);
+  return { testOtp };
 }
 
 // ---------------------------------------------------------------------------
@@ -259,13 +434,21 @@ export async function adminSetupAction(
     const valid = await verifyPassword(password, user.passwordHash);
     if (!valid) return { error: "Incorrect password for existing admin account" };
   } else {
-    const phoneTaken = await prisma.user.findUnique({ where: { phone } });
+    const normalizedPhone = normalizeNigerianPhone(phone);
+    const phoneTaken = await prisma.user.findUnique({ where: { phone: normalizedPhone } });
     if (phoneTaken) {
       return { error: "That phone number is already registered to another account" };
     }
     const passwordHash = await hashPassword(password);
     user = await prisma.user.create({
-      data: { email, passwordHash, phone, fullName, role: "ADMIN" },
+      data: {
+        email,
+        passwordHash,
+        phone: normalizedPhone,
+        fullName,
+        role: "ADMIN",
+        emailVerifiedAt: new Date(), // admin setup is already gated by ADMIN_SETUP_KEY
+      },
     });
   }
 

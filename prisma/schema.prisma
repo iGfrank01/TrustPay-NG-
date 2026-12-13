@@ -52,6 +52,12 @@ model User {
   fullName               String
   businessName           String?
   role                   Role      @default(BUYER)
+  emailVerifiedAt        DateTime? // set once the mandatory sign-up OTP (or, pre-feature, a backfilled createdAt) is verified
+  signupOtpHash          String? // scrypt hash of the current 6-digit sign-up OTP, if one is outstanding
+  signupOtpExpiresAt     DateTime?
+  vendorSlug             String?   @unique // auto-generated public storefront slug, e.g. "gloria-clothing-line"
+  metaPageId             String?   @unique // Meta (Facebook Page / Instagram Business) id this seller's auto-reply webhook events are matched against
+  metaPageAccessToken    String? // Page Access Token the seller generated in Meta Business Suite, used to post public replies/private DMs
   kycStatus              KYCStatus @default(NONE) // NONE/PENDING/APPROVED/REJECTED for the Tier 2/3 verification workflow below
   kycTier                Int       @default(1) // 1 = unverified default, 2 = NIN/BVN verified, 3 = CAC business verified
   kycIdType              String? // "NIN" | "BVN" | "CAC" — whichever the seller's pending/approved submission used
@@ -83,6 +89,8 @@ model User {
   sales          EscrowTransaction[] @relation("SellerTransactions")
   purchases      EscrowTransaction[] @relation("BuyerTransactions")
   payoutRequests PayoutRequest[]
+  productLinks   ProductLink[]
+  autoReplyRules AutoReplyRule[]
 
   @@index([referredById])
   @@map("users")
@@ -111,6 +119,9 @@ model EscrowTransaction {
   deliveryAddress       String?
   buyerPhone            String?
 
+  productLinkId String? // set when this order was spawned from a reusable /buy/[slug] ProductLink rather than a one-time seller-created link
+  productLink   ProductLink? @relation(fields: [productLinkId], references: [id])
+
   sellerId String
   seller   User   @relation("SellerTransactions", fields: [sellerId], references: [id])
 
@@ -134,7 +145,57 @@ model EscrowTransaction {
   @@index([sellerId])
   @@index([buyerId])
   @@index([status])
+  @@index([productLinkId])
   @@map("escrow_transactions")
+}
+
+// A permanent, reusable product link for a seller's Instagram/TikTok bio or
+// ad campaigns — unlike a one-time EscrowTransaction link, every buyer who
+// completes checkout through /buy/[slug] spawns their own fresh TRX order
+// from the same fixed item spec.
+model ProductLink {
+  id             String   @id @default(cuid())
+  slug           String   @unique
+  sellerId       String
+  seller         User     @relation(fields: [sellerId], references: [id])
+  title          String
+  description    String
+  itemAmount     Decimal  @db.Decimal(12, 2)
+  deliveryFee    Decimal  @default(0) @db.Decimal(12, 2)
+  feePayer       FeePayer @default(BUYER)
+  paymentMode    String   @default("FULL")
+  depositPercent Int      @default(100)
+  imageUrl       String?
+  isActive       Boolean  @default(true)
+  orderCount     Int      @default(0) // how many distinct orders this link has spawned
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  orders         EscrowTransaction[]
+  autoReplyRules AutoReplyRule[]
+
+  @@index([sellerId])
+  @@map("product_links")
+}
+
+// A seller-configured rule for the Instagram/Facebook comment auto-DM
+// webhook (/api/webhooks/meta): when an incoming comment matches the
+// platform's fixed trigger-phrase list, we publicly reply with `replyText`
+// and privately DM `dmText` plus the linked ProductLink's /buy/[slug] URL.
+model AutoReplyRule {
+  id            String      @id @default(cuid())
+  sellerId      String
+  seller        User        @relation(fields: [sellerId], references: [id])
+  productLinkId String
+  productLink   ProductLink @relation(fields: [productLinkId], references: [id])
+  replyText     String
+  dmText        String
+  isActive      Boolean     @default(true)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@index([sellerId])
+  @@map("auto_reply_rules")
 }
 
 model Dispute {
@@ -203,33 +264,36 @@ model WebhookEvent {
 // getPlatformConfig() — never hardcode a fee %, cap, limit, timer or SLA
 // string anywhere else in the app.
 model PlatformConfig {
-  id                         String   @id @default("default")
-  platformName               String   @default("TrustPay NG")
-  supportEmail               String   @default("support@trustpay.ng")
-  supportWhatsApp            String   @default("")
-  currencyCode               String   @default("NGN")
-  currencySymbol             String   @default("₦")
-  escrowFeePercent           Float    @default(2.0)
-  minEscrowFeeKobo           Int      @default(10000)
-  maxEscrowFeeKobo           Int      @default(5000000)
-  minOrderAmountKobo         Int      @default(100000)
-  maxOrderAmountNaira        Int      @default(500000000) // stored in Naira directly, NOT kobo, to stay within Postgres Int range at high ticket sizes (e.g. vehicles); Tier 3 (fully KYC-verified) cap
-  tier1MaxOrderNaira         Int      @default(250000) // default/unverified seller order cap
-  tier2MaxOrderNaira         Int      @default(5000000) // NIN/BVN-verified seller order cap
-  minWithdrawalKobo          Int      @default(100000)
-  withdrawalOtpExpiryMinutes Int      @default(10)
-  autoReleaseHours           Int      @default(24)
-  payoutSlaHours             Int      @default(2)
-  allowNewSignups            Boolean  @default(true)
-  payoutsEnabled             Boolean  @default(true)
-  requireBankVerification    Boolean  @default(true)
-  referralsEnabled           Boolean  @default(true) // master switch for the affiliate/referral program
-  referralBonusKobo          Int      @default(0) // flat bonus credited per active vendor a seller refers (0 = disabled)
-  referralCommissionPercent  Float    @default(0) // ongoing % of a referred vendor's escrow fees (0 = disabled)
-  allowDepositMode           Boolean  @default(true) // master switch for Commitment Deposit checkout
-  defaultDepositPercent      Int      @default(20) // pre-selected deposit % when a seller enables Deposit mode
-  announcementBanner         String?
-  updatedAt                  DateTime @updatedAt
+  id                             String   @id @default("default")
+  platformName                   String   @default("TrustPay NG")
+  supportEmail                   String   @default("support@trustpay.ng")
+  supportWhatsApp                String   @default("")
+  currencyCode                   String   @default("NGN")
+  currencySymbol                 String   @default("₦")
+  escrowFeePercent               Float    @default(2.0)
+  minEscrowFeeKobo               Int      @default(10000)
+  maxEscrowFeeKobo               Int      @default(5000000)
+  minOrderAmountKobo             Int      @default(100000)
+  maxOrderAmountNaira            Int      @default(500000000) // stored in Naira directly, NOT kobo, to stay within Postgres Int range at high ticket sizes (e.g. vehicles); Tier 3 (fully KYC-verified) cap
+  tier1MaxOrderNaira             Int      @default(250000) // default/unverified seller order cap
+  tier2MaxOrderNaira             Int      @default(5000000) // NIN/BVN-verified seller order cap
+  minWithdrawalKobo              Int      @default(100000)
+  withdrawalOtpExpiryMinutes     Int      @default(10)
+  autoReleaseHours               Int      @default(24)
+  payoutSlaHours                 Int      @default(2)
+  allowNewSignups                Boolean  @default(true)
+  requireSignupOtp               Boolean  @default(true) // mandatory 6-digit email/SMS OTP before a new (or still-unverified) seller account is activated
+  signupOtpExpiryMinutes         Int      @default(10)
+  signupOtpResendCooldownSeconds Int      @default(60)
+  payoutsEnabled                 Boolean  @default(true)
+  requireBankVerification        Boolean  @default(true)
+  referralsEnabled               Boolean  @default(true) // master switch for the affiliate/referral program
+  referralBonusKobo              Int      @default(0) // flat bonus credited per active vendor a seller refers (0 = disabled)
+  referralCommissionPercent      Float    @default(0) // ongoing % of a referred vendor's escrow fees (0 = disabled)
+  allowDepositMode               Boolean  @default(true) // master switch for Commitment Deposit checkout
+  defaultDepositPercent          Int      @default(20) // pre-selected deposit % when a seller enables Deposit mode
+  announcementBanner             String?
+  updatedAt                      DateTime @updatedAt
 
   @@map("platform_config")
 }

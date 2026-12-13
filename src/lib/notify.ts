@@ -192,6 +192,35 @@ export async function sendWithdrawalOtp(params: {
   return { delivered: false, channel: "none" };
 }
 
+/** Mandatory sign-up verification — email first, SMS fallback. */
+export async function sendSignupOtp(params: {
+  email: string;
+  phone: string;
+  otp: string;
+  platformName: string;
+  expiryMinutes: number;
+}): Promise<{ delivered: boolean; channel: "email" | "sms" | "none" }> {
+  const html = `<p>Welcome to ${params.platformName}! Your verification code is:</p><p style="font-size:28px;font-weight:700;letter-spacing:4px;">${params.otp}</p><p>This code expires in ${params.expiryMinutes} minutes.</p>`;
+  if (
+    await sendEmail({
+      to: params.email,
+      subject: `${params.platformName} verification code: ${params.otp}`,
+      html,
+      platformName: params.platformName,
+    })
+  ) {
+    return { delivered: true, channel: "email" };
+  }
+
+  const text = `${params.platformName}: your verification code is ${params.otp}. Expires in ${params.expiryMinutes} minutes.`;
+  if (await sendSms({ to: params.phone, text, platformName: params.platformName })) {
+    return { delivered: true, channel: "sms" };
+  }
+
+  console.log(`[notify] signup OTP for ${params.email}: ${params.otp}`);
+  return { delivered: false, channel: "none" };
+}
+
 /**
  * Sends a password-reset link by email (Resend) if RESEND_API_KEY is set,
  * else by SMS (Termii) if TERMII_API_KEY is set. Neither key configured

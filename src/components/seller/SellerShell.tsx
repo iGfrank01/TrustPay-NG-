@@ -1,11 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { LucideIcon } from "lucide-react";
-import { Menu, X, Home, ListOrdered, Wallet, Gift, UserCog } from "lucide-react";
+import { Menu, X, Home, ListOrdered, Wallet, Gift, UserCog, Eye, EyeOff } from "lucide-react";
 import { formatNaira } from "@/lib/money";
+
+const BALANCE_VISIBLE_KEY = "tp_wallet_balance_visible";
 
 interface NavItem {
   href: string;
@@ -90,7 +92,21 @@ export function SellerShell({
   children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  const [balanceVisible, setBalanceVisible] = useState(true);
   const pathname = usePathname();
+
+  useEffect(() => {
+    const stored = window.localStorage.getItem(BALANCE_VISIBLE_KEY);
+    if (stored === "0") setBalanceVisible(false);
+  }, []);
+
+  function toggleBalanceVisible() {
+    setBalanceVisible((prev) => {
+      const next = !prev;
+      window.localStorage.setItem(BALANCE_VISIBLE_KEY, next ? "1" : "0");
+      return next;
+    });
+  }
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -108,12 +124,28 @@ export function SellerShell({
             {/* eslint-disable-next-line @next/next/no-img-element -- static vector logo, next/image's optimizer rejects SVG */}
             <img src="/logo.svg" alt={platformName} width={120} height={31} />
           </div>
-          <Link
-            href="/dashboard/seller/payouts"
-            className="rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-600/20 hover:bg-emerald-100"
-          >
-            {formatNaira(walletBalance)}
-          </Link>
+          <div className="flex items-center gap-1.5">
+            <Link
+              href="/dashboard/seller/payouts"
+              className="rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-semibold tabular-nums text-emerald-700 ring-1 ring-inset ring-emerald-600/20 hover:bg-emerald-100"
+            >
+              {balanceVisible ? formatNaira(walletBalance) : "₦ ••••••"}
+            </Link>
+            <button
+              type="button"
+              onClick={toggleBalanceVisible}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              aria-label={balanceVisible ? "Hide balance" : "Show balance"}
+            >
+              {balanceVisible ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
+            </button>
+            <Link
+              href="/dashboard/seller/payouts"
+              className="rounded-full bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+            >
+              Withdraw
+            </Link>
+          </div>
         </div>
       </header>
 

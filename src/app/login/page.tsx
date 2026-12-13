@@ -18,7 +18,10 @@ export default async function LoginPage() {
           <img src="/logo.svg" alt={config.platformName} className="h-8 w-auto" />
         </div>
         <Suspense fallback={null}>
-          <LoginForm allowNewSignups={config.allowNewSignups} />
+          <LoginForm
+            allowNewSignups={config.allowNewSignups}
+            signupOtpResendCooldownSeconds={config.signupOtpResendCooldownSeconds}
+          />
         </Suspense>
       </div>
     </div>

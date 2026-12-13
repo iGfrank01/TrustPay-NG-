@@ -15,6 +15,7 @@ import { saveDispatchProof, saveDisputeEvidence } from "@/lib/upload";
 import { getAppOrigin } from "@/lib/url";
 import { hashPassword, verifyPassword } from "@/lib/password";
 import { generateWithdrawalOtp } from "@/lib/otp";
+import { normalizeNigerianPhone } from "@/lib/phone";
 import {
   markFunded,
   markDispatched,
@@ -207,7 +208,8 @@ async function saveBuyerDetails(formData: FormData) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
   }
 
-  const { reference, buyerName, buyerPhone, deliveryAddress } = parsed.data;
+  const { reference, buyerName, deliveryAddress } = parsed.data;
+  const buyerPhone = normalizeNigerianPhone(parsed.data.buyerPhone);
 
   const transaction = await prisma.escrowTransaction.findUnique({
     where: { reference },
@@ -238,7 +240,9 @@ export async function initializeEscrowPaymentAction(
 
   // Paystack requires an email; Flow B deliberately only collects phone, so
   // synthesize one from the phone number purely as a Paystack-side key.
-  const syntheticEmail = `${transaction.buyerPhone}@buyer.trustpay.ng`;
+  // buyerPhone is stored normalized as "+234..." — strip the "+" since it's
+  // not a valid email local-part character.
+  const syntheticEmail = `${transaction.buyerPhone!.replace(/^\+/, "")}@buyer.trustpay.ng`;
 
   // A fresh, unique reference per checkout *attempt*: Paystack rejects a
   // reused reference with "Duplicate Transaction Reference" if the buyer

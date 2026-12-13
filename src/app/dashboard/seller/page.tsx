@@ -2,6 +2,9 @@ import { redirect } from "next/navigation";
 import { getCurrentSeller } from "@/lib/session";
 import { getPlatformConfig, resolveSellerFeePercent } from "@/lib/config";
 import { formatNaira } from "@/lib/money";
+import { getAppOrigin } from "@/lib/url";
+import { ensureVendorSlug } from "@/lib/vendor";
+import { StorefrontLinkCard } from "@/components/StorefrontLinkCard";
 import { CreateLinkForm } from "./CreateLinkForm";
 
 export default async function SellerHomePage() {
@@ -14,6 +17,12 @@ export default async function SellerHomePage() {
     minFeeKobo: config.minEscrowFeeKobo,
     maxFeeKobo: config.maxEscrowFeeKobo,
   };
+
+  const [vendorSlug, appOrigin] = await Promise.all([
+    ensureVendorSlug(seller.id, seller.vendorSlug, seller.businessName || seller.fullName),
+    getAppOrigin(),
+  ]);
+  const storefrontLink = `${appOrigin}/v/${vendorSlug}`;
 
   return (
     <div className="mx-auto w-full max-w-md space-y-6">
@@ -43,6 +52,8 @@ export default async function SellerHomePage() {
           />
         </div>
       </section>
+
+      <StorefrontLinkCard storefrontLink={storefrontLink} platformName={config.platformName} />
     </div>
   );
 }

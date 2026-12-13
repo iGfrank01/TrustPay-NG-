@@ -2,12 +2,23 @@ import { redirect } from "next/navigation";
 import { getCurrentSeller } from "@/lib/session";
 import { logoutAction } from "@/app/actions/auth";
 import { getPlatformConfig } from "@/lib/config";
+import { getAppOrigin } from "@/lib/url";
+import { ensureVendorSlug } from "@/lib/vendor";
+import { StorefrontLinkCard } from "@/components/StorefrontLinkCard";
+import { MetaSetupForm } from "./MetaSetupForm";
 import KycCard from "./KycCard";
+import Link from "next/link";
 
 export default async function SellerAccountPage() {
   const seller = await getCurrentSeller();
   if (!seller) redirect("/login");
   const config = await getPlatformConfig();
+
+  const [vendorSlug, appOrigin] = await Promise.all([
+    ensureVendorSlug(seller.id, seller.vendorSlug, seller.businessName || seller.fullName),
+    getAppOrigin(),
+  ]);
+  const storefrontLink = `${appOrigin}/v/${vendorSlug}`;
 
   return (
     <div className="mx-auto w-full max-w-md space-y-6">
@@ -56,6 +67,39 @@ export default async function SellerAccountPage() {
         tier2Cap={config.tier2MaxOrderNaira}
         tier3Cap={config.maxOrderAmountNaira}
       />
+
+      <StorefrontLinkCard storefrontLink={storefrontLink} platformName={config.platformName} />
+
+      <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-900/5">
+        <h2 className="text-sm font-semibold text-slate-900">Product Links</h2>
+        <p className="mt-1 text-sm text-slate-500">
+          Create permanent links for your bio or ads, and set up auto-replies for
+          Instagram/Facebook comments.
+        </p>
+        <Link
+          href="/dashboard/seller/products"
+          className="mt-3 inline-block text-sm font-semibold text-brand hover:underline"
+        >
+          Manage Product Links →
+        </Link>
+      </section>
+
+      <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-900/5">
+        <h2 className="text-sm font-semibold text-slate-900">
+          Instagram / Facebook Auto-Reply
+        </h2>
+        <p className="mt-1 text-sm text-slate-500">
+          Connect your Page so comments like &ldquo;how much&rdquo; or &ldquo;I need
+          this&rdquo; get an automatic public reply and a DM with your product link.
+          Requires a Page Access Token from Meta&apos;s developer tools.
+        </p>
+        <div className="mt-4">
+          <MetaSetupForm
+            metaPageId={seller.metaPageId}
+            connected={Boolean(seller.metaPageId && seller.metaPageAccessToken)}
+          />
+        </div>
+      </section>
 
       <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-900/5">
         <h2 className="text-sm font-semibold text-slate-900">Security</h2>

@@ -6,17 +6,34 @@ import { useSearchParams } from "next/navigation";
 import { Eye, EyeOff } from "lucide-react";
 import { loginSellerAction, type LoginState } from "@/app/actions/auth";
 import { SubmitButton } from "@/components/SubmitButton";
+import { SignupOtpStep } from "@/components/SignupOtpStep";
 
 const initialState: LoginState = {};
 
 type Mode = "signin" | "signup";
 
-export function LoginForm({ allowNewSignups }: { allowNewSignups: boolean }) {
+export function LoginForm({
+  allowNewSignups,
+  signupOtpResendCooldownSeconds,
+}: {
+  allowNewSignups: boolean;
+  signupOtpResendCooldownSeconds: number;
+}) {
   const [state, formAction] = useActionState(loginSellerAction, initialState);
   const searchParams = useSearchParams();
   const ref = searchParams.get("ref");
   const [mode, setMode] = useState<Mode>(ref ? "signup" : "signin");
   const [showPassword, setShowPassword] = useState(false);
+
+  if (state.pendingVerification && state.email) {
+    return (
+      <SignupOtpStep
+        email={state.email}
+        initialTestOtp={state.testOtp}
+        resendCooldownSeconds={signupOtpResendCooldownSeconds}
+      />
+    );
+  }
 
   return (
     <div>
