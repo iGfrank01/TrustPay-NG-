@@ -110,6 +110,13 @@ export default async function PayPage({
             deliveryOtp={transaction.deliveryOtp}
             autoReleaseAt={transaction.autoReleaseAt?.toISOString() ?? null}
             platformName={config.platformName}
+            title={transaction.title}
+            sellerName={
+              transaction.seller.businessName || transaction.seller.fullName
+            }
+            sellerPhone={transaction.seller.phone}
+            supportWhatsApp={config.supportWhatsApp}
+            supportEmail={config.supportEmail}
           />
         )}
       </div>

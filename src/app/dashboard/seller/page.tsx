@@ -4,12 +4,10 @@ import { getCurrentSeller } from "@/lib/session";
 import { prisma } from "@/lib/prisma";
 import { logoutAction } from "@/app/actions/auth";
 import { listBanks, type BankListItem } from "@/lib/paystack";
-import { formatNaira } from "@/lib/money";
 import { getPlatformConfig, resolveSellerFeePercent } from "@/lib/config";
-import { StatusBadge } from "@/components/StatusBadge";
 import { CreateLinkForm } from "./CreateLinkForm";
-import { DispatchForm } from "./DispatchForm";
 import { BankForm } from "./BankForm";
+import { OrderCard } from "./OrderCard";
 
 export default async function SellerDashboardPage() {
   const seller = await getCurrentSeller();
@@ -25,6 +23,7 @@ export default async function SellerDashboardPage() {
   const orders = await prisma.escrowTransaction.findMany({
     where: { sellerId: seller.id },
     orderBy: { createdAt: "desc" },
+    include: { dispute: true },
   });
 
   let banks: BankListItem[] = [];
@@ -88,29 +87,28 @@ export default async function SellerDashboardPage() {
             </p>
           )}
           {orders.map((order) => (
-            <div
+            <OrderCard
               key={order.id}
-              className="rounded-xl bg-white p-4 shadow-sm ring-1 ring-slate-900/5"
-            >
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm font-medium text-slate-900">
-                    {order.title}
-                  </p>
-                  <p className="text-xs text-slate-500">{order.reference}</p>
-                </div>
-                <div className="text-right">
-                  <StatusBadge status={order.status} />
-                  <p className="mt-1 text-sm font-medium text-slate-900">
-                    {formatNaira(order.itemAmount.add(order.deliveryFee))}
-                  </p>
-                </div>
-              </div>
-
-              {order.status === "FUNDED" && (
-                <DispatchForm reference={order.reference} />
-              )}
-            </div>
+              order={{
+                reference: order.reference,
+                title: order.title,
+                status: order.status,
+                itemAmount: order.itemAmount.toString(),
+                deliveryFee: order.deliveryFee.toString(),
+                totalPaid: order.totalPaid.toString(),
+                dispatchProofUrl: order.dispatchProofUrl,
+                createdAt: order.createdAt.toISOString(),
+                deliveredAt: order.deliveredAt?.toISOString() ?? null,
+                completedAt: order.completedAt?.toISOString() ?? null,
+                dispute: order.dispute
+                  ? {
+                      reason: order.dispute.reason,
+                      description: order.dispute.description,
+                      status: order.dispute.status,
+                    }
+                  : null,
+              }}
+            />
           ))}
         </div>
       </section>

@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState, useEffect, useState } from "react";
+import Link from "next/link";
 import type { EscrowStatus } from "@prisma/client";
 import { confirmAndReleaseAction, type ReleaseState } from "@/app/actions/escrow";
 import { SubmitButton } from "@/components/SubmitButton";
@@ -8,6 +9,18 @@ import { ESCROW_STEPS, STATUS_LABEL } from "@/lib/status";
 import { ReportProblemModal } from "./ReportProblemModal";
 
 const initialState: ReleaseState = {};
+
+/** Normalizes a Nigerian local ("0801...") or international ("+234801...") number for a wa.me link. */
+function toWhatsAppNumber(phone: string): string {
+  const digits = phone.replace(/\D/g, "");
+  if (digits.startsWith("234")) return digits;
+  if (digits.startsWith("0")) return `234${digits.slice(1)}`;
+  return digits;
+}
+
+function waLink(phone: string, text: string): string {
+  return `https://wa.me/${toWhatsAppNumber(phone)}?text=${encodeURIComponent(text)}`;
+}
 
 function useCountdown(target: string | null) {
   const [label, setLabel] = useState<string | null>(null);
@@ -43,12 +56,22 @@ export function Tracker({
   deliveryOtp,
   autoReleaseAt,
   platformName,
+  title,
+  sellerName,
+  sellerPhone,
+  supportWhatsApp,
+  supportEmail,
 }: {
   reference: string;
   status: EscrowStatus;
   deliveryOtp: string | null;
   autoReleaseAt: string | null;
   platformName: string;
+  title: string;
+  sellerName: string;
+  sellerPhone: string;
+  supportWhatsApp: string;
+  supportEmail: string;
 }) {
   const [state, formAction] = useActionState(
     confirmAndReleaseAction,
@@ -59,6 +82,19 @@ export function Tracker({
   );
 
   const currentStepIndex = ESCROW_STEPS.indexOf(status);
+
+  const messageSellerUrl = waLink(
+    sellerPhone,
+    `Hi ${sellerName}, checking in on my order "${title}" (${reference}) via ${platformName}.`
+  );
+  const reportIssueUrl = supportWhatsApp
+    ? waLink(
+        supportWhatsApp,
+        `Hi, I need help with my ${platformName} order ${reference} ("${title}").`
+      )
+    : `mailto:${supportEmail}?subject=${encodeURIComponent(
+        `Help with ${platformName} order ${reference}`
+      )}`;
 
   return (
     <div className="space-y-6">
@@ -96,6 +132,55 @@ export function Tracker({
           <p className="mt-1 text-2xl font-bold tracking-widest text-amber-900">
             {deliveryOtp}
           </p>
+        </div>
+      )}
+
+      {status === "FUNDED" && (
+        <div className="space-y-2">
+          <p className="rounded-lg bg-emerald-50 px-3 py-2 text-center text-sm text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+            Seller has been notified to dispatch your item.
+          </p>
+          <a
+            href={messageSellerUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="block rounded-lg bg-brand px-4 py-2.5 text-center text-sm font-semibold text-white hover:bg-brand-dark"
+          >
+            Message Seller on WhatsApp
+          </a>
+          <a
+            href={reportIssueUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="block text-center text-xs text-slate-500 underline"
+          >
+            Report an Issue / Open Dispute
+          </a>
+        </div>
+      )}
+
+      {status === "DISPATCHED" && (
+        <div className="space-y-2">
+          <Link
+            href={`/verify-delivery/${reference}`}
+            className="block rounded-lg bg-emerald-600 px-4 py-2.5 text-center text-sm font-semibold text-white hover:bg-emerald-700"
+          >
+            I Have Received My Item — Release Funds
+          </Link>
+          <Link
+            href={`/verify-delivery/${reference}`}
+            className="block rounded-lg px-4 py-2.5 text-center text-sm font-semibold text-slate-700 ring-1 ring-inset ring-slate-300 hover:bg-slate-50"
+          >
+            Rider / Seller OTP Handover Screen
+          </Link>
+          <a
+            href={reportIssueUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="block text-center text-xs text-slate-500 underline"
+          >
+            Report a Problem / Open Dispute
+          </a>
         </div>
       )}
 
