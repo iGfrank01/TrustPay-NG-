@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import type { EscrowStatus } from "@prisma/client";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -9,12 +9,8 @@ import { formatNaira } from "@/lib/money";
 import { waLink, waShareLink } from "@/lib/whatsapp";
 import { DISPUTE_REASON_LABEL, type DisputeReason } from "@/lib/status";
 import { DisputeRoom, type DisputeMessageView } from "@/components/DisputeRoom";
+import { ClaimReleaseButton } from "@/components/ClaimReleaseButton";
 import { DispatchForm } from "./DispatchForm";
-import {
-  claimAuthorizedReleaseAction,
-  type ReleaseState,
-} from "@/app/actions/escrow";
-import { SubmitButton } from "@/components/SubmitButton";
 
 export interface OrderCardData {
   reference: string;
@@ -39,41 +35,6 @@ export interface OrderCardData {
   } | null;
   buyerAuthorizedAt: string | null;
   deliveryOtp: string | null;
-}
-
-const initialClaimState: ReleaseState = {};
-
-function ClaimReleaseButton({
-  reference,
-  deliveryOtp,
-}: {
-  reference: string;
-  deliveryOtp: string | null;
-}) {
-  const [state, action] = useActionState(
-    claimAuthorizedReleaseAction,
-    initialClaimState
-  );
-  return (
-    <form action={action} className="space-y-1.5">
-      <input type="hidden" name="reference" value={reference} />
-      <div className="rounded-lg bg-emerald-50 px-3 py-2 text-center ring-1 ring-inset ring-emerald-600/20">
-        <p className="text-xs font-medium text-emerald-700">
-          Buyer Verified Handover Code
-        </p>
-        <p className="mt-0.5 text-lg font-bold tracking-widest text-emerald-800">
-          {deliveryOtp ?? "✓"}
-        </p>
-      </div>
-      {state.error && <p className="text-xs text-rose-600">{state.error}</p>}
-      <SubmitButton
-        pendingText="Releasing…"
-        className="bg-emerald-600 py-2 text-xs hover:bg-emerald-700"
-      >
-        Release Funds Now
-      </SubmitButton>
-    </form>
-  );
 }
 
 const DETAIL_STATUSES: EscrowStatus[] = [
