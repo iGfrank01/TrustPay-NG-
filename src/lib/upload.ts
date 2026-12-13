@@ -48,6 +48,11 @@ export function saveDispatchProof(file: File, reference: string): Promise<string
   return saveFile(file, "dispatch", reference);
 }
 
+/** Flow C (1-tap handshake): buyer's photo of the item they received. */
+export function saveBuyerReceiptProof(file: File, reference: string): Promise<string> {
+  return saveFile(file, "buyer-proof", reference);
+}
+
 /** Seller KYC Tier 2/3 submission: ID photo or CAC registration document. */
 export function saveKycDocument(file: File, userId: string): Promise<string> {
   return saveFile(file, "kyc", userId);

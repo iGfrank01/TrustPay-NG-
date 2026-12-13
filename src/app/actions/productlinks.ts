@@ -210,3 +210,42 @@ export async function updateMetaSetupAction(
   revalidatePath("/dashboard/seller/account");
   return { success: true };
 }
+
+const storeProfileSchema = z.object({
+  storeBio: z.string().trim().max(160, "Keep your bio under 160 characters").optional(),
+  storeLocation: z.string().trim().max(80, "Keep your location under 80 characters").optional(),
+});
+
+export interface StoreProfileState {
+  error?: string;
+  success?: boolean;
+}
+
+/** Optional bio/location shown on the seller's public storefront header (/v/[slug]). */
+export async function updateStoreProfileAction(
+  _prevState: StoreProfileState,
+  formData: FormData
+): Promise<StoreProfileState> {
+  const seller = await getCurrentSeller();
+  if (!seller) return { error: "Please sign in as a seller" };
+
+  const parsed = storeProfileSchema.safeParse({
+    storeBio: formData.get("storeBio") || undefined,
+    storeLocation: formData.get("storeLocation") || undefined,
+  });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+
+  await prisma.user.update({
+    where: { id: seller.id },
+    data: {
+      storeBio: parsed.data.storeBio || null,
+      storeLocation: parsed.data.storeLocation || null,
+    },
+  });
+
+  revalidatePath("/dashboard/seller/account");
+  revalidatePath(`/v/${seller.vendorSlug}`);
+  return { success: true };
+}

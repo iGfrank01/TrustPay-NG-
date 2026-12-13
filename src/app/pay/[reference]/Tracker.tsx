@@ -5,9 +5,7 @@ import Link from "next/link";
 import type { EscrowStatus } from "@prisma/client";
 import {
   confirmAndReleaseAction,
-  buyerAuthorizeReleaseAction,
   type ReleaseState,
-  type AuthorizeReceiptState,
 } from "@/app/actions/escrow";
 import { SubmitButton } from "@/components/SubmitButton";
 import { WarningNotice } from "@/components/WarningNotice";
@@ -16,9 +14,9 @@ import { waLink } from "@/lib/whatsapp";
 import { formatNaira, koboToNaira } from "@/lib/money";
 import { ReportProblemModal } from "./ReportProblemModal";
 import { OfficialReceipt } from "./OfficialReceipt";
+import { BuyerHandoverCard } from "./BuyerHandoverCard";
 
 const initialState: ReleaseState = {};
-const initialAuthorizeState: AuthorizeReceiptState = {};
 
 function useCountdown(target: string | null) {
   const [label, setLabel] = useState<string | null>(null);
@@ -95,15 +93,11 @@ export function Tracker({
     confirmAndReleaseAction,
     initialState
   );
-  const [authorizeState, authorizeAction] = useActionState(
-    buyerAuthorizeReleaseAction,
-    initialAuthorizeState
-  );
   const [showManualOtp, setShowManualOtp] = useState(false);
   const { label: countdown, expired } = useCountdown(
     status === "DELIVERED_PENDING" ? autoReleaseAt : null
   );
-  const isAuthorized = Boolean(buyerAuthorizedAt) || authorizeState.success;
+  const isAuthorized = Boolean(buyerAuthorizedAt);
 
   const currentStepIndex = ESCROW_STEPS.indexOf(status);
 
@@ -214,20 +208,7 @@ export function Tracker({
 
       {status === "DISPATCHED" && !isAuthorized && (
         <div className="space-y-2">
-          <form action={authorizeAction}>
-            <input type="hidden" name="reference" value={reference} />
-            {authorizeState.error && (
-              <p className="mb-2 text-sm text-rose-600">{authorizeState.error}</p>
-            )}
-            <SubmitButton pendingText="Authorizing…">
-              I Have Received My Item — Authorize Release
-            </SubmitButton>
-          </form>
-          <WarningNotice>
-            Warning: Only confirm delivery after inspecting your item. Once
-            confirmed, funds are permanently released to the seller and this
-            action CANNOT be undone.
-          </WarningNotice>
+          <BuyerHandoverCard reference={reference} deliveryOtp={deliveryOtp} />
 
           <button
             type="button"

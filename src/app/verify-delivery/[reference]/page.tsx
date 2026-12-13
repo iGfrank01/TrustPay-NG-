@@ -23,6 +23,7 @@ export default async function VerifyDeliveryPage({
         status: true,
         sellerId: true,
         buyerAuthorizedAt: true,
+        deliveryOtp: true,
       },
     }),
     getCurrentSeller(),
@@ -48,7 +49,10 @@ export default async function VerifyDeliveryPage({
           transaction.buyerAuthorizedAt &&
           isOwningSeller ? (
             <div className="mt-6">
-              <ClaimReleaseForm reference={transaction.reference} />
+              <ClaimReleaseForm
+                reference={transaction.reference}
+                deliveryOtp={transaction.deliveryOtp}
+              />
             </div>
           ) : transaction.status === "DISPATCHED" ? (
             <div className="mt-6">

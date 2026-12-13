@@ -1,0 +1,3 @@
+ALTER TABLE "escrow_transactions" ADD COLUMN IF NOT EXISTS "buyerProofUrl" TEXT;
+ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "storeBio" TEXT;
+ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "storeLocation" TEXT;

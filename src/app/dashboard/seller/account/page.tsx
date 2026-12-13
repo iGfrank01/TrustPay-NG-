@@ -6,6 +6,7 @@ import { getAppOrigin } from "@/lib/url";
 import { ensureVendorSlug } from "@/lib/vendor";
 import { StorefrontLinkCard } from "@/components/StorefrontLinkCard";
 import { MetaSetupForm } from "./MetaSetupForm";
+import { StoreProfileForm } from "./StoreProfileForm";
 import KycCard from "./KycCard";
 import Link from "next/link";
 
@@ -69,6 +70,8 @@ export default async function SellerAccountPage() {
       />
 
       <StorefrontLinkCard storefrontLink={storefrontLink} platformName={config.platformName} />
+
+      <StoreProfileForm storeBio={seller.storeBio} storeLocation={seller.storeLocation} />
 
       <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-900/5">
         <h2 className="text-sm font-semibold text-slate-900">Product Links</h2>

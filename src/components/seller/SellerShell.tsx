@@ -6,8 +6,7 @@ import { usePathname } from "next/navigation";
 import type { LucideIcon } from "lucide-react";
 import { Menu, X, Home, ListOrdered, Wallet, Gift, UserCog, Eye, EyeOff } from "lucide-react";
 import { formatNaira } from "@/lib/money";
-
-const BALANCE_VISIBLE_KEY = "tp_wallet_balance_visible";
+import { readWalletVisible, writeWalletVisible } from "@/lib/walletVisibility";
 
 interface NavItem {
   href: string;
@@ -96,14 +95,13 @@ export function SellerShell({
   const pathname = usePathname();
 
   useEffect(() => {
-    const stored = window.localStorage.getItem(BALANCE_VISIBLE_KEY);
-    if (stored === "0") setBalanceVisible(false);
+    setBalanceVisible(readWalletVisible());
   }, []);
 
   function toggleBalanceVisible() {
     setBalanceVisible((prev) => {
       const next = !prev;
-      window.localStorage.setItem(BALANCE_VISIBLE_KEY, next ? "1" : "0");
+      writeWalletVisible(next);
       return next;
     });
   }
@@ -139,12 +137,6 @@ export function SellerShell({
             >
               {balanceVisible ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
             </button>
-            <Link
-              href="/dashboard/seller/payouts"
-              className="rounded-full bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-            >
-              Withdraw
-            </Link>
           </div>
         </div>
       </header>

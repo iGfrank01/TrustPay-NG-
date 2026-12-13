@@ -30,11 +30,18 @@ export interface OrderCardData {
   completedAt: string | null;
   dispute: { reason: string; description: string; status: string } | null;
   buyerAuthorizedAt: string | null;
+  deliveryOtp: string | null;
 }
 
 const initialClaimState: ReleaseState = {};
 
-function ClaimReleaseButton({ reference }: { reference: string }) {
+function ClaimReleaseButton({
+  reference,
+  deliveryOtp,
+}: {
+  reference: string;
+  deliveryOtp: string | null;
+}) {
   const [state, action] = useActionState(
     claimAuthorizedReleaseAction,
     initialClaimState
@@ -42,9 +49,14 @@ function ClaimReleaseButton({ reference }: { reference: string }) {
   return (
     <form action={action} className="space-y-1.5">
       <input type="hidden" name="reference" value={reference} />
-      <p className="rounded-lg bg-emerald-50 px-3 py-2 text-center text-xs font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
-        Buyer Verified Receipt ✓
-      </p>
+      <div className="rounded-lg bg-emerald-50 px-3 py-2 text-center ring-1 ring-inset ring-emerald-600/20">
+        <p className="text-xs font-medium text-emerald-700">
+          Buyer Verified Handover Code
+        </p>
+        <p className="mt-0.5 text-lg font-bold tracking-widest text-emerald-800">
+          {deliveryOtp ?? "✓"}
+        </p>
+      </div>
       {state.error && <p className="text-xs text-rose-600">{state.error}</p>}
       <SubmitButton
         pendingText="Releasing…"
@@ -144,7 +156,10 @@ export function OrderCard({
       {order.status === "DISPATCHED" && (
         <div className="mt-3 space-y-1.5">
           {order.buyerAuthorizedAt ? (
-            <ClaimReleaseButton reference={order.reference} />
+            <ClaimReleaseButton
+              reference={order.reference}
+              deliveryOtp={order.deliveryOtp}
+            />
           ) : (
             <Link
               href={`/verify-delivery/${order.reference}`}

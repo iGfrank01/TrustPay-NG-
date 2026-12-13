@@ -1,10 +1,10 @@
 import { redirect } from "next/navigation";
 import { getCurrentSeller } from "@/lib/session";
 import { getPlatformConfig, resolveSellerFeePercent } from "@/lib/config";
-import { formatNaira } from "@/lib/money";
 import { getAppOrigin } from "@/lib/url";
 import { ensureVendorSlug } from "@/lib/vendor";
 import { StorefrontLinkCard } from "@/components/StorefrontLinkCard";
+import { WalletBalanceCard } from "@/components/seller/WalletBalanceCard";
 import { CreateLinkForm } from "./CreateLinkForm";
 
 export default async function SellerHomePage() {
@@ -35,12 +35,7 @@ export default async function SellerHomePage() {
         </p>
       </div>
 
-      <div className="rounded-2xl bg-gradient-to-r from-emerald-600 to-emerald-700 px-5 py-4 text-white shadow-sm">
-        <p className="text-xs font-medium text-emerald-100">Wallet Balance</p>
-        <p className="mt-1 text-2xl font-bold">
-          {formatNaira(seller.walletBalance.toString())}
-        </p>
-      </div>
+      <WalletBalanceCard walletBalance={seller.walletBalance.toString()} />
 
       <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-900/5">
         <h2 className="text-sm font-semibold text-slate-900">New Escrow Link</h2>

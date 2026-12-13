@@ -11,7 +11,7 @@ import { calculateFees, splitFee, getSellerOrderCap } from "@/lib/escrow";
 import { generateReference } from "@/lib/reference";
 import { nairaToKobo, koboToNaira, formatNaira } from "@/lib/money";
 import { getPlatformConfig, resolveSellerFeePercent } from "@/lib/config";
-import { saveDispatchProof, saveDisputeEvidence } from "@/lib/upload";
+import { saveDispatchProof, saveDisputeEvidence, saveBuyerReceiptProof } from "@/lib/upload";
 import { getAppOrigin } from "@/lib/url";
 import { hashPassword, verifyPassword } from "@/lib/password";
 import { generateWithdrawalOtp } from "@/lib/otp";
@@ -437,6 +437,7 @@ export async function buyerAuthorizeReleaseAction(
   formData: FormData
 ): Promise<AuthorizeReceiptState> {
   const reference = formData.get("reference");
+  const file = formData.get("proof");
   if (typeof reference !== "string") return { error: "Invalid submission" };
 
   const transaction = await prisma.escrowTransaction.findUnique({
@@ -445,14 +446,32 @@ export async function buyerAuthorizeReleaseAction(
   });
   if (!transaction) return { error: "Order not found" };
 
+  const wasAlreadyAuthorized = Boolean(transaction.buyerAuthorizedAt);
+
+  let buyerProofUrl = transaction.buyerProofUrl;
+  if (!wasAlreadyAuthorized) {
+    if (!(file instanceof File) || file.size === 0) {
+      return {
+        error:
+          "Please upload a photo of the item you received before releasing funds.",
+      };
+    }
+    try {
+      buyerProofUrl = await saveBuyerReceiptProof(file, reference);
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : "Upload failed" };
+    }
+  }
+
   const ip =
     (await headers()).get("x-forwarded-for")?.split(",")[0]?.trim() ||
     (await headers()).get("x-real-ip") ||
     null;
 
-  const wasAlreadyAuthorized = Boolean(transaction.buyerAuthorizedAt);
   try {
-    await prisma.$transaction((tx) => buyerAuthorizeReceipt(tx, transaction, ip));
+    await prisma.$transaction((tx) =>
+      buyerAuthorizeReceipt(tx, transaction, ip, buyerProofUrl)
+    );
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Could not authorize release" };
   }

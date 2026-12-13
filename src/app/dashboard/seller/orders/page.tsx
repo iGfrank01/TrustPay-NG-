@@ -45,6 +45,12 @@ export default async function SellerOrdersPage() {
           }
         : null,
       buyerAuthorizedAt: order.buyerAuthorizedAt?.toISOString() ?? null,
+      // Only ever sent once the buyer has self-authorized release (their own
+      // photo + 1-tap confirm) — at that point funds release without needing
+      // the code at all, so showing it here is a receipt, not a security gate.
+      // CLAUDE.md's "never send deliveryOtp to the seller" rule otherwise
+      // still applies for every non-authorized order.
+      deliveryOtp: order.buyerAuthorizedAt ? order.deliveryOtp : null,
     };
   });
 

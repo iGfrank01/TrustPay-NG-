@@ -56,6 +56,8 @@ model User {
   signupOtpHash          String? // scrypt hash of the current 6-digit sign-up OTP, if one is outstanding
   signupOtpExpiresAt     DateTime?
   vendorSlug             String?   @unique // auto-generated public storefront slug, e.g. "gloria-clothing-line"
+  storeBio               String? // optional short bio shown on the public /v/[slug] storefront header
+  storeLocation          String? // optional e.g. "Lekki Phase 1, Lagos", shown on the public storefront header
   metaPageId             String?   @unique // Meta (Facebook Page / Instagram Business) id this seller's auto-reply webhook events are matched against
   metaPageAccessToken    String? // Page Access Token the seller generated in Meta Business Suite, used to post public replies/private DMs
   kycStatus              KYCStatus @default(NONE) // NONE/PENDING/APPROVED/REJECTED for the Tier 2/3 verification workflow below
@@ -136,6 +138,7 @@ model EscrowTransaction {
 
   buyerAuthorizedAt DateTime? // set the instant the buyer self-confirms receipt on /pay/[reference] — lets the seller claim funds in one tap, no OTP retyping, no 24h wait
   buyerAuthorizedIp String?
+  buyerProofUrl     String? // buyer's photo of the item they received, required before self-authorizing release
 
   dispute Dispute?
 

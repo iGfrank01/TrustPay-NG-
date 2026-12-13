@@ -91,7 +91,8 @@ export async function verifyDelivery(
 export async function buyerAuthorizeReceipt(
   tx: Prisma.TransactionClient,
   transaction: EscrowTransaction,
-  ip: string | null
+  ip: string | null,
+  buyerProofUrl: string | null
 ): Promise<EscrowTransaction> {
   if (transaction.buyerAuthorizedAt) return transaction; // idempotent no-op
   if (transaction.status !== "DISPATCHED") {
@@ -102,7 +103,7 @@ export async function buyerAuthorizeReceipt(
 
   return tx.escrowTransaction.update({
     where: { id: transaction.id },
-    data: { buyerAuthorizedAt: new Date(), buyerAuthorizedIp: ip },
+    data: { buyerAuthorizedAt: new Date(), buyerAuthorizedIp: ip, buyerProofUrl },
   });
 }
 
