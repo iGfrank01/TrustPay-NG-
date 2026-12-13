@@ -65,6 +65,8 @@ model User {
   customFeePercent       Float? // VIP/partner override of PlatformConfig.escrowFeePercent for this seller
   passwordResetToken     String?   @unique
   passwordResetExpiresAt DateTime?
+  withdrawalOtpHash      String? // scrypt hash of the current 6-digit withdrawal OTP, if one is outstanding
+  withdrawalOtpExpiresAt DateTime?
   createdAt              DateTime  @default(now())
   updatedAt              DateTime  @updatedAt
 
@@ -182,25 +184,26 @@ model WebhookEvent {
 // getPlatformConfig() — never hardcode a fee %, cap, limit, timer or SLA
 // string anywhere else in the app.
 model PlatformConfig {
-  id                      String   @id @default("default")
-  platformName            String   @default("TrustPay NG")
-  supportEmail            String   @default("support@trustpay.ng")
-  supportWhatsApp         String   @default("")
-  currencyCode            String   @default("NGN")
-  currencySymbol          String   @default("₦")
-  escrowFeePercent        Float    @default(2.0)
-  minEscrowFeeKobo        Int      @default(10000)
-  maxEscrowFeeKobo        Int      @default(5000000)
-  minOrderAmountKobo      Int      @default(100000)
-  maxOrderAmountKobo      Int      @default(500000000)
-  minWithdrawalKobo       Int      @default(100000)
-  autoReleaseHours        Int      @default(24)
-  payoutSlaHours          Int      @default(2)
-  allowNewSignups         Boolean  @default(true)
-  payoutsEnabled          Boolean  @default(true)
-  requireBankVerification Boolean  @default(true)
-  announcementBanner      String?
-  updatedAt               DateTime @updatedAt
+  id                         String   @id @default("default")
+  platformName               String   @default("TrustPay NG")
+  supportEmail               String   @default("support@trustpay.ng")
+  supportWhatsApp            String   @default("")
+  currencyCode               String   @default("NGN")
+  currencySymbol             String   @default("₦")
+  escrowFeePercent           Float    @default(2.0)
+  minEscrowFeeKobo           Int      @default(10000)
+  maxEscrowFeeKobo           Int      @default(5000000)
+  minOrderAmountKobo         Int      @default(100000)
+  maxOrderAmountKobo         Int      @default(500000000)
+  minWithdrawalKobo          Int      @default(100000)
+  withdrawalOtpExpiryMinutes Int      @default(10)
+  autoReleaseHours           Int      @default(24)
+  payoutSlaHours             Int      @default(2)
+  allowNewSignups            Boolean  @default(true)
+  payoutsEnabled             Boolean  @default(true)
+  requireBankVerification    Boolean  @default(true)
+  announcementBanner         String?
+  updatedAt                  DateTime @updatedAt
 
   @@map("platform_config")
 }

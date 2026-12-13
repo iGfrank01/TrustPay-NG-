@@ -6,6 +6,7 @@ import {
   type VerifyOtpState,
 } from "@/app/actions/escrow";
 import { SubmitButton } from "@/components/SubmitButton";
+import { WarningNotice } from "@/components/WarningNotice";
 
 const initialState: VerifyOtpState = {};
 
@@ -52,6 +53,11 @@ export function OtpForm({
         </p>
       )}
       <SubmitButton pendingText="Verifying…">Confirm Delivery</SubmitButton>
+      <WarningNotice>
+        Warning: Only confirm delivery after inspecting your item. Once
+        confirmed, funds are permanently released to the seller and this
+        action CANNOT be undone.
+      </WarningNotice>
     </form>
   );
 }

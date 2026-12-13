@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { releaseFunds, EscrowFlowError } from "@/lib/flows";
+import { splitFee } from "@/lib/escrow";
+import { formatNaira } from "@/lib/money";
+import { getPlatformConfig } from "@/lib/config";
+import { alertSellerFundsReleased } from "@/lib/notify";
 
 /**
  * Flow D's 24h auto-release: finds every DELIVERED_PENDING order whose
@@ -23,14 +27,29 @@ async function runAutoRelease(authHeader: string | null) {
 
   const due = await prisma.escrowTransaction.findMany({
     where: { status: "DELIVERED_PENDING", autoReleaseAt: { lte: new Date() } },
+    include: { seller: true },
   });
 
+  const config = await getPlatformConfig();
   const released: string[] = [];
   const failed: { reference: string; error: string }[] = [];
 
   for (const transaction of due) {
     try {
       await prisma.$transaction((tx) => releaseFunds(tx, transaction));
+
+      const { sellerShare } = splitFee(transaction.escrowFee, transaction.feePayer);
+      const payout = transaction.itemAmount.add(transaction.deliveryFee).sub(sellerShare);
+      await alertSellerFundsReleased({
+        sellerEmail: transaction.seller.email,
+        sellerPhone: transaction.seller.phone,
+        reference: transaction.reference,
+        itemTitle: transaction.title,
+        payoutFormatted: formatNaira(payout),
+        platformName: config.platformName,
+        trackingUrl: `${process.env.NEXT_PUBLIC_APP_URL}/pay/${transaction.reference}`,
+      });
+
       released.push(transaction.reference);
     } catch (err) {
       failed.push({

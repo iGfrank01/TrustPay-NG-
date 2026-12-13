@@ -1,10 +1,15 @@
 import "server-only";
-import type { EscrowTransaction } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { verifyTransaction } from "@/lib/paystack";
 import { generateDeliveryOtp } from "@/lib/otp";
-import { nairaToKobo } from "@/lib/money";
+import { nairaToKobo, formatNaira } from "@/lib/money";
+import { getPlatformConfig } from "@/lib/config";
 import { sendDeliveryOtpToBuyer, alertSellerOrderFunded } from "@/lib/notify";
+
+type TransactionWithSeller = Prisma.EscrowTransactionGetPayload<{
+  include: { seller: true };
+}>;
 
 /**
  * Fallback for when Paystack's webhook is slow or never arrives: Paystack
@@ -21,8 +26,8 @@ import { sendDeliveryOtpToBuyer, alertSellerOrderFunded } from "@/lib/notify";
  * requests return the same persisted, canonical transaction state either way.
  */
 export async function verifyPaymentOnRedirect(
-  transaction: EscrowTransaction
-): Promise<EscrowTransaction> {
+  transaction: TransactionWithSeller
+): Promise<TransactionWithSeller> {
   if (transaction.status !== "PENDING_PAYMENT") return transaction;
 
   let verified;
@@ -59,11 +64,31 @@ export async function verifyPaymentOnRedirect(
   });
 
   if (won) {
+    const config = await getPlatformConfig();
+    const trackingUrl = `${process.env.NEXT_PUBLIC_APP_URL}/pay/${funded.reference}`;
+    const amountFormatted = formatNaira(transaction.totalPaid);
+
     // buyerPhone/deliveryOtp are always set once FUNDED: Flow B's checkout
     // form saves buyerPhone before payment is initialized.
-    await sendDeliveryOtpToBuyer(funded.buyerPhone!, funded.deliveryOtp!, funded.reference);
-    await alertSellerOrderFunded(funded.sellerId, funded.reference);
+    await sendDeliveryOtpToBuyer({
+      buyerPhone: funded.buyerPhone!,
+      otp: funded.deliveryOtp!,
+      reference: funded.reference,
+      itemTitle: transaction.title,
+      amountFormatted,
+      platformName: config.platformName,
+      trackingUrl,
+    });
+    await alertSellerOrderFunded({
+      sellerEmail: transaction.seller.email,
+      sellerPhone: transaction.seller.phone,
+      reference: funded.reference,
+      itemTitle: transaction.title,
+      amountFormatted,
+      platformName: config.platformName,
+      trackingUrl,
+    });
   }
 
-  return funded;
+  return { ...transaction, ...funded };
 }

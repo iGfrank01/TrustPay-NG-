@@ -5,22 +5,13 @@ import Link from "next/link";
 import type { EscrowStatus } from "@prisma/client";
 import { confirmAndReleaseAction, type ReleaseState } from "@/app/actions/escrow";
 import { SubmitButton } from "@/components/SubmitButton";
+import { WarningNotice } from "@/components/WarningNotice";
 import { ESCROW_STEPS, STATUS_LABEL } from "@/lib/status";
+import { formatNaira } from "@/lib/money";
+import { waLink, waShareLink } from "@/lib/whatsapp";
 import { ReportProblemModal } from "./ReportProblemModal";
 
 const initialState: ReleaseState = {};
-
-/** Normalizes a Nigerian local ("0801...") or international ("+234801...") number for a wa.me link. */
-function toWhatsAppNumber(phone: string): string {
-  const digits = phone.replace(/\D/g, "");
-  if (digits.startsWith("234")) return digits;
-  if (digits.startsWith("0")) return `234${digits.slice(1)}`;
-  return digits;
-}
-
-function waLink(phone: string, text: string): string {
-  return `https://wa.me/${toWhatsAppNumber(phone)}?text=${encodeURIComponent(text)}`;
-}
 
 function useCountdown(target: string | null) {
   const [label, setLabel] = useState<string | null>(null);
@@ -61,6 +52,8 @@ export function Tracker({
   sellerPhone,
   supportWhatsApp,
   supportEmail,
+  totalPaid,
+  completedAt,
 }: {
   reference: string;
   status: EscrowStatus;
@@ -72,6 +65,8 @@ export function Tracker({
   sellerPhone: string;
   supportWhatsApp: string;
   supportEmail: string;
+  totalPaid: string;
+  completedAt: string | null;
 }) {
   const [state, formAction] = useActionState(
     confirmAndReleaseAction,
@@ -95,6 +90,12 @@ export function Tracker({
     : `mailto:${supportEmail}?subject=${encodeURIComponent(
         `Help with ${platformName} order ${reference}`
       )}`;
+
+  const receiptShareUrl = waShareLink(
+    `✅ Escrow Completed — ${platformName}\nItem: ${title}\nReference: ${reference}\nAmount: ${formatNaira(totalPaid)}${
+      completedAt ? `\nCompleted: ${new Date(completedAt).toLocaleString("en-NG")}` : ""
+    }\nFunds have been released. Thank you for using ${platformName}!`
+  );
 
   return (
     <div className="space-y-6">
@@ -199,6 +200,11 @@ export function Tracker({
               Confirm Item &amp; Release Funds
             </SubmitButton>
           </form>
+          <WarningNotice>
+            Warning: Only confirm delivery after inspecting your item. Once
+            confirmed, funds are permanently released to the seller and this
+            action CANNOT be undone.
+          </WarningNotice>
           {!expired && (
             <ReportProblemModal reference={reference} platformName={platformName} />
           )}
@@ -206,10 +212,20 @@ export function Tracker({
       )}
 
       {status === "COMPLETED" && (
-        <p className="text-center text-sm text-emerald-700">
-          Delivery confirmed — funds released to the seller. Thank you for
-          using {platformName}.
-        </p>
+        <div className="space-y-2">
+          <p className="text-center text-sm text-emerald-700">
+            Delivery confirmed — funds released to the seller. Thank you for
+            using {platformName}.
+          </p>
+          <a
+            href={receiptShareUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="block rounded-lg bg-emerald-50 px-4 py-2.5 text-center text-sm font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-600/20 hover:bg-emerald-100"
+          >
+            Share Escrow Receipt on WhatsApp
+          </a>
+        </div>
       )}
 
       {status === "DISPUTED" && (

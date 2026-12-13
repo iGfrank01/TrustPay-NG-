@@ -4,13 +4,18 @@ import { useState } from "react";
 import Link from "next/link";
 import type { EscrowStatus } from "@prisma/client";
 import { StatusBadge } from "@/components/StatusBadge";
+import { WarningNotice } from "@/components/WarningNotice";
 import { formatNaira } from "@/lib/money";
+import { waLink, waShareLink } from "@/lib/whatsapp";
 import { DispatchForm } from "./DispatchForm";
 
 export interface OrderCardData {
   reference: string;
   title: string;
   status: EscrowStatus;
+  buyerName: string | null;
+  buyerPhone: string | null;
+  payoutFormatted: string;
   itemAmount: string;
   deliveryFee: string;
   totalPaid: string;
@@ -21,7 +26,7 @@ export interface OrderCardData {
   dispute: { reason: string; description: string; status: string } | null;
 }
 
-const TERMINAL_STATUSES: EscrowStatus[] = [
+const DETAIL_STATUSES: EscrowStatus[] = [
   "DELIVERED_PENDING",
   "COMPLETED",
   "DISPUTED",
@@ -29,9 +34,14 @@ const TERMINAL_STATUSES: EscrowStatus[] = [
   "CANCELLED",
 ];
 
-export function OrderCard({ order }: { order: OrderCardData }) {
-  const [dispatchOpen, setDispatchOpen] = useState(false);
-  const [detailsOpen, setDetailsOpen] = useState(false);
+export function OrderCard({
+  order,
+  platformName,
+}: {
+  order: OrderCardData;
+  platformName: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const checkoutUrl = `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/pay/${order.reference}`;
@@ -44,35 +54,38 @@ export function OrderCard({ order }: { order: OrderCardData }) {
 
   return (
     <div className="rounded-xl bg-white p-4 shadow-sm ring-1 ring-slate-900/5">
-      <div className="flex items-center justify-between">
-        <div>
-          <p className="text-sm font-medium text-slate-900">{order.title}</p>
-          <p className="text-xs text-slate-500">{order.reference}</p>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="truncate text-sm font-medium text-slate-900">{order.title}</p>
+          <p className="text-xs text-slate-500">
+            {order.buyerName || "No buyer yet"} · {order.reference}
+          </p>
         </div>
-        <div className="text-right">
+        <div className="shrink-0 text-right">
           <StatusBadge status={order.status} />
-          <p className="mt-1 text-sm font-medium text-slate-900">
-            {formatNaira(order.totalPaid)}
+          <p className="mt-1 text-sm font-semibold text-slate-900">
+            {order.status === "COMPLETED" ? "Paid out " : "You'll receive "}
+            {order.payoutFormatted}
           </p>
         </div>
       </div>
 
       {order.status === "PENDING_PAYMENT" && (
-        <div className="mt-3 grid grid-cols-2 gap-2">
+        <div className="mt-3 space-y-1.5">
           <button
             type="button"
             onClick={handleCopy}
-            className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200"
+            className="w-full rounded-lg bg-brand px-3 py-2 text-xs font-semibold text-white hover:bg-brand-dark"
           >
             {copied ? "Copied!" : "Copy Checkout Link"}
           </button>
           <a
-            href={`https://wa.me/?text=${encodeURIComponent(
+            href={waShareLink(
               `Pay securely for "${order.title}" (${formatNaira(order.totalPaid)}) via escrow: ${checkoutUrl}`
-            )}`}
+            )}
             target="_blank"
             rel="noreferrer"
-            className="rounded-lg bg-emerald-50 px-3 py-2 text-center text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+            className="block text-center text-xs text-slate-500 underline"
           >
             Share on WhatsApp
           </a>
@@ -80,50 +93,93 @@ export function OrderCard({ order }: { order: OrderCardData }) {
       )}
 
       {order.status === "FUNDED" && (
-        <div className="mt-3">
+        <div className="mt-3 space-y-1.5">
           <button
             type="button"
-            onClick={() => setDispatchOpen((v) => !v)}
+            onClick={() => setExpanded((v) => !v)}
             className="w-full rounded-lg bg-brand px-3 py-2 text-xs font-semibold text-white hover:bg-brand-dark"
           >
-            {dispatchOpen ? "Hide Dispatch Form" : "Mark Dispatched & Upload Proof"}
+            {expanded ? "Hide Dispatch Form" : "Mark Dispatched & Upload Proof"}
           </button>
-          {dispatchOpen && <DispatchForm reference={order.reference} />}
+          <WarningNotice>
+            Only mark an order as dispatched after handing the item to a rider
+            or courier. Marking an unshipped order as dispatched violates{" "}
+            {platformName} policy and will result in automatic refund and
+            account suspension.
+          </WarningNotice>
+          {expanded && <DispatchForm reference={order.reference} />}
         </div>
       )}
 
       {order.status === "DISPATCHED" && (
-        <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+        <div className="mt-3 space-y-1.5">
           <Link
             href={`/verify-delivery/${order.reference}`}
-            className="flex-1 rounded-lg bg-emerald-600 px-3 py-2 text-center text-xs font-semibold text-white hover:bg-emerald-700"
+            className="block rounded-lg bg-emerald-600 px-3 py-2 text-center text-xs font-semibold text-white hover:bg-emerald-700"
           >
             Enter Buyer OTP / Complete Handover
           </Link>
-          {order.dispatchProofUrl && (
-            <a
-              href={order.dispatchProofUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="flex-1 rounded-lg bg-slate-100 px-3 py-2 text-center text-xs font-semibold text-slate-700 hover:bg-slate-200"
-            >
-              View Dispatch Proof
-            </a>
-          )}
+          <div className="flex items-center justify-center gap-3 text-xs">
+            {order.dispatchProofUrl && (
+              <a
+                href={order.dispatchProofUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="text-slate-500 underline"
+              >
+                View Dispatch Proof
+              </a>
+            )}
+            {order.buyerPhone && (
+              <a
+                href={waLink(
+                  order.buyerPhone,
+                  `Hi! Your order "${order.title}" (${order.reference}) has been dispatched. Please have your 4-digit ${platformName} code ready to give the rider on arrival. Track: ${checkoutUrl}`
+                )}
+                target="_blank"
+                rel="noreferrer"
+                className="text-emerald-700 underline"
+              >
+                Send WhatsApp Reminder
+              </a>
+            )}
+          </div>
         </div>
       )}
 
-      {TERMINAL_STATUSES.includes(order.status) && (
-        <div className="mt-3">
+      {DETAIL_STATUSES.includes(order.status) && (
+        <div className="mt-3 space-y-1.5">
           <button
             type="button"
-            onClick={() => setDetailsOpen((v) => !v)}
+            onClick={() => setExpanded((v) => !v)}
             className="w-full rounded-lg bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200"
           >
-            {detailsOpen ? "Hide Receipt & Timeline" : "View Receipt & Timeline"}
+            {order.status === "DISPUTED"
+              ? expanded
+                ? "Hide Dispute Details"
+                : "View Dispute Details"
+              : expanded
+                ? "Hide Receipt & Timeline"
+                : "View Receipt & Timeline"}
           </button>
-          {detailsOpen && (
-            <div className="mt-3 space-y-1.5 rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
+          {order.status === "COMPLETED" && (
+            <a
+              href={waShareLink(
+                `✅ Escrow Completed — ${platformName}\nItem: ${order.title}\nReference: ${order.reference}\nAmount: ${formatNaira(order.totalPaid)}${
+                  order.completedAt
+                    ? `\nCompleted: ${new Date(order.completedAt).toLocaleString("en-NG")}`
+                    : ""
+                }\nFunds have been released. Thank you for using ${platformName}!`
+              )}
+              target="_blank"
+              rel="noreferrer"
+              className="block text-center text-xs text-emerald-700 underline"
+            >
+              Share Escrow Receipt on WhatsApp
+            </a>
+          )}
+          {expanded && (
+            <div className="space-y-1.5 rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
               <div className="flex justify-between">
                 <span>Item price</span>
                 <span>{formatNaira(order.itemAmount)}</span>

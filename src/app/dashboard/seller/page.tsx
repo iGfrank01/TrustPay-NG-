@@ -5,9 +5,12 @@ import { prisma } from "@/lib/prisma";
 import { logoutAction } from "@/app/actions/auth";
 import { listBanks, type BankListItem } from "@/lib/paystack";
 import { getPlatformConfig, resolveSellerFeePercent } from "@/lib/config";
+import { splitFee } from "@/lib/escrow";
+import { formatNaira } from "@/lib/money";
 import { CreateLinkForm } from "./CreateLinkForm";
 import { BankForm } from "./BankForm";
-import { OrderCard } from "./OrderCard";
+import { OrderTabs } from "./OrderTabs";
+import type { OrderCardData } from "./OrderCard";
 
 export default async function SellerDashboardPage() {
   const seller = await getCurrentSeller();
@@ -32,6 +35,34 @@ export default async function SellerDashboardPage() {
   } catch {
     // Paystack key not configured yet — bank form will just show no options.
   }
+
+  const orderCards: OrderCardData[] = orders.map((order) => {
+    const { sellerShare } = splitFee(order.escrowFee, order.feePayer);
+    const payout = order.itemAmount.add(order.deliveryFee).sub(sellerShare);
+
+    return {
+      reference: order.reference,
+      title: order.title,
+      status: order.status,
+      buyerName: order.buyerName,
+      buyerPhone: order.buyerPhone,
+      payoutFormatted: formatNaira(payout),
+      itemAmount: order.itemAmount.toString(),
+      deliveryFee: order.deliveryFee.toString(),
+      totalPaid: order.totalPaid.toString(),
+      dispatchProofUrl: order.dispatchProofUrl,
+      createdAt: order.createdAt.toISOString(),
+      deliveredAt: order.deliveredAt?.toISOString() ?? null,
+      completedAt: order.completedAt?.toISOString() ?? null,
+      dispute: order.dispute
+        ? {
+            reason: order.dispute.reason,
+            description: order.dispute.description,
+            status: order.dispute.status,
+          }
+        : null,
+    };
+  });
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 py-10">
@@ -80,36 +111,8 @@ export default async function SellerDashboardPage() {
 
       <section className="mt-8">
         <h2 className="text-sm font-semibold text-slate-900">Your Orders</h2>
-        <div className="mt-4 space-y-3">
-          {orders.length === 0 && (
-            <p className="text-sm text-slate-500">
-              No orders yet — create your first escrow link above.
-            </p>
-          )}
-          {orders.map((order) => (
-            <OrderCard
-              key={order.id}
-              order={{
-                reference: order.reference,
-                title: order.title,
-                status: order.status,
-                itemAmount: order.itemAmount.toString(),
-                deliveryFee: order.deliveryFee.toString(),
-                totalPaid: order.totalPaid.toString(),
-                dispatchProofUrl: order.dispatchProofUrl,
-                createdAt: order.createdAt.toISOString(),
-                deliveredAt: order.deliveredAt?.toISOString() ?? null,
-                completedAt: order.completedAt?.toISOString() ?? null,
-                dispute: order.dispute
-                  ? {
-                      reason: order.dispute.reason,
-                      description: order.dispute.description,
-                      status: order.dispute.status,
-                    }
-                  : null,
-              }}
-            />
-          ))}
+        <div className="mt-4">
+          <OrderTabs orders={orderCards} platformName={config.platformName} />
         </div>
       </section>
     </div>

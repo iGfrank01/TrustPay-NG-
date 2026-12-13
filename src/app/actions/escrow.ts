@@ -3,14 +3,16 @@
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { Prisma } from "@prisma/client";
+import { Prisma, type User } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getCurrentSeller } from "@/lib/session";
-import { calculateFees } from "@/lib/escrow";
+import { calculateFees, splitFee } from "@/lib/escrow";
 import { generateReference } from "@/lib/reference";
 import { nairaToKobo, koboToNaira, formatNaira } from "@/lib/money";
 import { getPlatformConfig, resolveSellerFeePercent } from "@/lib/config";
 import { saveDispatchProof, saveDisputeEvidence } from "@/lib/upload";
+import { hashPassword, verifyPassword } from "@/lib/password";
+import { generateWithdrawalOtp } from "@/lib/otp";
 import {
   markFunded,
   markDispatched,
@@ -18,7 +20,13 @@ import {
   releaseFunds,
   raiseDispute,
 } from "@/lib/flows";
-import { sendDeliveryOtpToBuyer, alertSellerOrderFunded } from "@/lib/notify";
+import {
+  sendDeliveryOtpToBuyer,
+  alertSellerOrderFunded,
+  alertBuyerOrderDispatched,
+  alertSellerFundsReleased,
+  sendWithdrawalOtp,
+} from "@/lib/notify";
 import {
   initializeTransaction,
   resolveAccountNumber,
@@ -151,6 +159,7 @@ async function saveBuyerDetails(formData: FormData) {
 
   const transaction = await prisma.escrowTransaction.findUnique({
     where: { reference },
+    include: { seller: true },
   });
   if (!transaction) return { error: "Order not found" };
   if (transaction.status !== "PENDING_PAYMENT") {
@@ -160,6 +169,7 @@ async function saveBuyerDetails(formData: FormData) {
   const updated = await prisma.escrowTransaction.update({
     where: { reference },
     data: { buyerName, buyerPhone, deliveryAddress },
+    include: { seller: true },
   });
 
   return { transaction: updated };
@@ -213,12 +223,28 @@ export async function devSimulatePaymentAction(
   const { transaction } = result;
   const funded = await prisma.$transaction((tx) => markFunded(tx, transaction));
 
-  await sendDeliveryOtpToBuyer(
-    funded.buyerPhone!,
-    funded.deliveryOtp!,
-    funded.reference
-  );
-  await alertSellerOrderFunded(funded.sellerId, funded.reference);
+  const config = await getPlatformConfig();
+  const trackingUrl = `${process.env.NEXT_PUBLIC_APP_URL}/pay/${funded.reference}`;
+  const amountFormatted = formatNaira(transaction.totalPaid);
+
+  await sendDeliveryOtpToBuyer({
+    buyerPhone: funded.buyerPhone!,
+    otp: funded.deliveryOtp!,
+    reference: funded.reference,
+    itemTitle: transaction.title,
+    amountFormatted,
+    platformName: config.platformName,
+    trackingUrl,
+  });
+  await alertSellerOrderFunded({
+    sellerEmail: transaction.seller.email,
+    sellerPhone: transaction.seller.phone,
+    reference: funded.reference,
+    itemTitle: transaction.title,
+    amountFormatted,
+    platformName: config.platformName,
+    trackingUrl,
+  });
 
   revalidatePath(`/pay/${transaction.reference}`);
   redirect(`/pay/${transaction.reference}`);
@@ -266,6 +292,15 @@ export async function markDispatchedAction(
   await prisma.$transaction((tx) =>
     markDispatched(tx, transaction, dispatchProofUrl)
   );
+
+  const config = await getPlatformConfig();
+  await alertBuyerOrderDispatched({
+    buyerPhone: transaction.buyerPhone!,
+    reference: transaction.reference,
+    itemTitle: transaction.title,
+    platformName: config.platformName,
+    trackingUrl: `${process.env.NEXT_PUBLIC_APP_URL}/pay/${transaction.reference}`,
+  });
 
   revalidatePath("/dashboard/seller");
   return {};
@@ -325,6 +360,7 @@ export async function confirmAndReleaseAction(
 
   const transaction = await prisma.escrowTransaction.findUnique({
     where: { reference },
+    include: { seller: true },
   });
   if (!transaction) return { error: "Order not found" };
 
@@ -333,6 +369,20 @@ export async function confirmAndReleaseAction(
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Could not release funds" };
   }
+
+  const config = await getPlatformConfig();
+  const { sellerShare } = splitFee(transaction.escrowFee, transaction.feePayer);
+  const payout = transaction.itemAmount.add(transaction.deliveryFee).sub(sellerShare);
+
+  await alertSellerFundsReleased({
+    sellerEmail: transaction.seller.email,
+    sellerPhone: transaction.seller.phone,
+    reference: transaction.reference,
+    itemTitle: transaction.title,
+    payoutFormatted: formatNaira(payout),
+    platformName: config.platformName,
+    trackingUrl: `${process.env.NEXT_PUBLIC_APP_URL}/pay/${transaction.reference}`,
+  });
 
   revalidatePath(`/pay/${reference}`);
   return {};
@@ -466,32 +516,29 @@ export interface WithdrawState {
   queued?: boolean; // true when Paystack couldn't pay instantly and it's now a PENDING_MANUAL payout request
 }
 
-// Paystack's exact wording for this rejection is:
-//   "You cannot initiate third party payouts as a starter business"
-// Match that literal phrase first (case-insensitive), with looser variants
-// as a fallback since Paystack doesn't document a stable error code here.
-const STARTER_BUSINESS_REJECTION =
-  /you cannot initiate third party payouts as a starter business|starter business|starter plan|third[- ]?part(?:y|ies)/i;
+export interface WithdrawOtpState {
+  error?: string;
+  otpRequested?: boolean;
+  // Only set outside production, and only when neither Resend nor Termii is
+  // configured to actually deliver the code — lets local/test flows complete
+  // without real API keys, without ever risking this in a live deployment.
+  testOtp?: string;
+}
 
-export async function withdrawToBankAction(
-  _prevState: WithdrawState,
-  _formData: FormData
-): Promise<WithdrawState> {
-  const seller = await getCurrentSeller();
-  if (!seller) return { error: "Please sign in as a seller" };
+/** Shared eligibility checks, run both before sending the withdrawal OTP and
+ *  again (on fresh data) once it's confirmed, since balance/config may have
+ *  changed in between. */
+async function checkWithdrawalEligibility(
+  seller: User
+): Promise<{ error: string } | { minWithdrawal: number }> {
   if (seller.isSuspended) {
-    return {
-      error:
-        seller.suspendedReason ??
-        "Your account has been suspended. Contact support.",
-    };
+    return { error: seller.suspendedReason ?? "Your account has been suspended. Contact support." };
   }
 
   const config = await getPlatformConfig();
   if (!config.payoutsEnabled) {
     return { error: "Withdrawals are temporarily disabled. Please try again later." };
   }
-
   if (!seller.paystackRecipientCode) {
     return { error: "Add your bank details before withdrawing" };
   }
@@ -504,6 +551,56 @@ export async function withdrawToBankAction(
     return { error: `Minimum withdrawal is ${formatNaira(minWithdrawal)}` };
   }
 
+  return { minWithdrawal };
+}
+
+/** Step 1: send a 6-digit OTP to the seller's own email/phone before any withdrawal is processed. */
+export async function requestWithdrawalOtpAction(
+  _prevState: WithdrawOtpState,
+  _formData: FormData
+): Promise<WithdrawOtpState> {
+  const seller = await getCurrentSeller();
+  if (!seller) return { error: "Please sign in as a seller" };
+
+  const eligibility = await checkWithdrawalEligibility(seller);
+  if ("error" in eligibility) return { error: eligibility.error };
+
+  const config = await getPlatformConfig();
+  const otp = generateWithdrawalOtp();
+  const otpHash = await hashPassword(otp);
+  const withdrawalOtpExpiresAt = new Date(
+    Date.now() + config.withdrawalOtpExpiryMinutes * 60 * 1000
+  );
+
+  await prisma.user.update({
+    where: { id: seller.id },
+    data: { withdrawalOtpHash: otpHash, withdrawalOtpExpiresAt },
+  });
+
+  const { delivered } = await sendWithdrawalOtp({
+    email: seller.email,
+    phone: seller.phone,
+    otp,
+    platformName: config.platformName,
+    expiryMinutes: config.withdrawalOtpExpiryMinutes,
+  });
+
+  return {
+    otpRequested: true,
+    testOtp: !delivered && process.env.NODE_ENV !== "production" ? otp : undefined,
+  };
+}
+
+// Paystack's exact wording for this rejection is:
+//   "You cannot initiate third party payouts as a starter business"
+// Match that literal phrase first (case-insensitive), with looser variants
+// as a fallback since Paystack doesn't document a stable error code here.
+const STARTER_BUSINESS_REJECTION =
+  /you cannot initiate third party payouts as a starter business|starter business|starter plan|third[- ]?part(?:y|ies)/i;
+
+/** The actual payout, run only once the withdrawal OTP has been verified. */
+async function processWithdrawal(seller: User): Promise<WithdrawState> {
+  const config = await getPlatformConfig();
   const amount = seller.walletBalance;
   const reference = `WD-${generateReference().slice(4)}`; // reuse the TRX-xxxxx-NG shape, prefixed WD
 
@@ -512,7 +609,7 @@ export async function withdrawToBankAction(
   try {
     await initiateTransfer({
       amountKobo: nairaToKobo(amount),
-      recipientCode: seller.paystackRecipientCode,
+      recipientCode: seller.paystackRecipientCode!,
       reference,
       reason: `${config.platformName} seller payout`,
     });
@@ -520,7 +617,7 @@ export async function withdrawToBankAction(
     const message = err instanceof Error ? err.message : "Transfer failed, please try again";
     const matchedStarterBusiness = STARTER_BUSINESS_REJECTION.test(message);
     console.error(
-      `[withdrawToBankAction] Paystack transfer failed for ${reference}: "${message}" (starter-business match: ${matchedStarterBusiness})`
+      `[processWithdrawal] Paystack transfer failed for ${reference}: "${message}" (starter-business match: ${matchedStarterBusiness})`
     );
     if (!matchedStarterBusiness) {
       return { error: message };
@@ -557,7 +654,7 @@ export async function withdrawToBankAction(
       }
     });
   } catch (err) {
-    console.error(`[withdrawToBankAction] DB transaction failed for ${reference}`, err);
+    console.error(`[processWithdrawal] DB transaction failed for ${reference}`, err);
     return {
       error: starterBusinessReason
         ? "Could not queue the withdrawal request, please try again"
@@ -567,4 +664,49 @@ export async function withdrawToBankAction(
 
   revalidatePath("/dashboard/seller");
   return starterBusinessReason ? { success: true, queued: true } : { success: true };
+}
+
+const withdrawOtpSchema = z.object({
+  otp: z.string().regex(/^\d{6}$/, "Enter the 6-digit code"),
+});
+
+/** Step 2: verify the OTP, then run the actual withdrawal. */
+export async function confirmWithdrawalOtpAction(
+  _prevState: WithdrawState,
+  formData: FormData
+): Promise<WithdrawState> {
+  const seller = await getCurrentSeller();
+  if (!seller) return { error: "Please sign in as a seller" };
+
+  const parsed = withdrawOtpSchema.safeParse({ otp: formData.get("otp") });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid code" };
+  }
+
+  if (!seller.withdrawalOtpHash || !seller.withdrawalOtpExpiresAt) {
+    return { error: "Request a new withdrawal code first" };
+  }
+  if (new Date() >= seller.withdrawalOtpExpiresAt) {
+    await prisma.user.update({
+      where: { id: seller.id },
+      data: { withdrawalOtpHash: null, withdrawalOtpExpiresAt: null },
+    });
+    return { error: "That code has expired — request a new one" };
+  }
+
+  const valid = await verifyPassword(parsed.data.otp, seller.withdrawalOtpHash);
+  if (!valid) return { error: "Incorrect code" };
+
+  // One-time use: clear it immediately so it can't be replayed, before
+  // re-checking eligibility against fresh balance/config and processing.
+  await prisma.user.update({
+    where: { id: seller.id },
+    data: { withdrawalOtpHash: null, withdrawalOtpExpiresAt: null },
+  });
+
+  const fresh = await prisma.user.findUniqueOrThrow({ where: { id: seller.id } });
+  const eligibility = await checkWithdrawalEligibility(fresh);
+  if ("error" in eligibility) return { error: eligibility.error };
+
+  return processWithdrawal(fresh);
 }

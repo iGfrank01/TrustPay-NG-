@@ -1,24 +1,166 @@
 /**
- * Notification stubs for Flow B (buyer OTP, seller alert). Logs for now;
- * swap the bodies for real Termii (SMS/WhatsApp) and Resend (email) calls
- * once API keys are provisioned — call sites elsewhere don't need to change.
+ * Real notification delivery for every Flow B/C/D milestone (buyer OTP,
+ * seller funded/released alerts, buyer dispatch alert) plus password resets:
+ * email via Resend, SMS/WhatsApp via Termii. Every send is best-effort and
+ * non-blocking — a missing API key (local/test) or a provider outage is
+ * logged, never thrown, so a notification failure can never break a payment,
+ * dispatch, or release.
  */
 
-export async function sendDeliveryOtpToBuyer(
-  buyerPhone: string,
-  otp: string,
-  reference: string
-): Promise<void> {
-  console.log(
-    `[notify] delivery OTP for ${reference} -> ${buyerPhone}: ${otp}`
-  );
+async function sendEmail(params: {
+  to: string;
+  subject: string;
+  html: string;
+  platformName: string;
+}): Promise<boolean> {
+  const resendKey = process.env.RESEND_API_KEY;
+  if (!resendKey) return false;
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: `${params.platformName} <onboarding@resend.dev>`,
+        to: params.to,
+        subject: params.subject,
+        html: params.html,
+      }),
+    });
+    if (res.ok) return true;
+    console.error("[notify] Resend send failed", res.status, await res.text());
+    return false;
+  } catch (err) {
+    console.error("[notify] Resend send errored", err);
+    return false;
+  }
 }
 
-export async function alertSellerOrderFunded(
-  sellerId: string,
-  reference: string
+async function sendSms(params: {
+  to: string;
+  text: string;
+  platformName: string;
+}): Promise<boolean> {
+  const termiiKey = process.env.TERMII_API_KEY;
+  if (!termiiKey) return false;
+  try {
+    const res = await fetch("https://api.ng.termii.com/api/sms/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        api_key: termiiKey,
+        to: params.to,
+        from: process.env.TERMII_SENDER_ID || params.platformName,
+        sms: params.text,
+        type: "plain",
+        channel: "generic",
+      }),
+    });
+    if (res.ok) return true;
+    console.error("[notify] Termii send failed", res.status, await res.text());
+    return false;
+  } catch (err) {
+    console.error("[notify] Termii send errored", err);
+    return false;
+  }
+}
+
+interface OrderNotifyBase {
+  reference: string;
+  itemTitle: string;
+  platformName: string;
+  trackingUrl: string;
+}
+
+/** Flow B: buyer's payment confirmed — send their delivery OTP by SMS/WhatsApp (never by email: buyers have no email on file). */
+export async function sendDeliveryOtpToBuyer(
+  params: OrderNotifyBase & { buyerPhone: string; otp: string; amountFormatted: string }
 ): Promise<void> {
-  console.log(`[notify] order funded, notify seller ${sellerId}: ${reference}`);
+  const text = `${params.platformName}: Payment of ${params.amountFormatted} confirmed for "${params.itemTitle}" (${params.reference}). Give the rider this code ONLY when your item arrives: ${params.otp}. Track: ${params.trackingUrl}`;
+  const sent = await sendSms({ to: params.buyerPhone, text, platformName: params.platformName });
+  if (!sent) {
+    console.log(`[notify] delivery OTP for ${params.reference} -> ${params.buyerPhone}: ${params.otp}`);
+  }
+}
+
+/** Flow B: tell the seller a sale has been funded and it's time to ship — email first, SMS fallback. */
+export async function alertSellerOrderFunded(
+  params: OrderNotifyBase & {
+    sellerEmail: string;
+    sellerPhone: string;
+    amountFormatted: string;
+  }
+): Promise<void> {
+  const subject = `Order Funded! Ship "${params.itemTitle}" now — ${params.reference}`;
+  const html = `<p>Good news — <strong>${params.amountFormatted}</strong> has been paid into escrow for <strong>${params.itemTitle}</strong> (${params.reference}).</p><p>Ship the item now and mark it dispatched here: <a href="${params.trackingUrl}">${params.trackingUrl}</a></p>`;
+  if (await sendEmail({ to: params.sellerEmail, subject, html, platformName: params.platformName })) return;
+
+  const text = `${params.platformName}: Order Funded! ${params.amountFormatted} paid for "${params.itemTitle}" (${params.reference}). Ship now: ${params.trackingUrl}`;
+  const sent = await sendSms({ to: params.sellerPhone, text, platformName: params.platformName });
+  if (!sent) {
+    console.log(`[notify] order funded, notify seller ${params.sellerPhone}: ${params.reference}`);
+  }
+}
+
+/** Flow C: tell the buyer their item is on its way and to have their OTP ready (the code itself is never repeated here or shown to the seller). */
+export async function alertBuyerOrderDispatched(
+  params: OrderNotifyBase & { buyerPhone: string }
+): Promise<void> {
+  const text = `${params.platformName}: "${params.itemTitle}" (${params.reference}) has been dispatched! Have your 4-digit code ready to give the rider on arrival. Track: ${params.trackingUrl}`;
+  const sent = await sendSms({ to: params.buyerPhone, text, platformName: params.platformName });
+  if (!sent) {
+    console.log(`[notify] order dispatched for ${params.reference} -> ${params.buyerPhone}`);
+  }
+}
+
+/** Flow D: tell the seller funds have landed in their wallet — email first, SMS fallback. */
+export async function alertSellerFundsReleased(
+  params: OrderNotifyBase & {
+    sellerEmail: string;
+    sellerPhone: string;
+    payoutFormatted: string;
+  }
+): Promise<void> {
+  const subject = `Funds Released: ${params.payoutFormatted} for "${params.itemTitle}"`;
+  const html = `<p><strong>${params.payoutFormatted}</strong> has been credited to your ${params.platformName} wallet for <strong>${params.itemTitle}</strong> (${params.reference}).</p><p>View your wallet: <a href="${params.trackingUrl}">${params.trackingUrl}</a></p>`;
+  if (await sendEmail({ to: params.sellerEmail, subject, html, platformName: params.platformName })) return;
+
+  const text = `${params.platformName}: ${params.payoutFormatted} released to your wallet for "${params.itemTitle}" (${params.reference}).`;
+  const sent = await sendSms({ to: params.sellerPhone, text, platformName: params.platformName });
+  if (!sent) {
+    console.log(`[notify] funds released, notify seller ${params.sellerPhone}: ${params.reference}`);
+  }
+}
+
+/** Second factor before a bank withdrawal is processed — email first, SMS fallback. */
+export async function sendWithdrawalOtp(params: {
+  email: string;
+  phone: string;
+  otp: string;
+  platformName: string;
+  expiryMinutes: number;
+}): Promise<{ delivered: boolean; channel: "email" | "sms" | "none" }> {
+  const html = `<p>Your ${params.platformName} withdrawal code is:</p><p style="font-size:28px;font-weight:700;letter-spacing:4px;">${params.otp}</p><p>This code expires in ${params.expiryMinutes} minutes. Never share it with anyone — not even someone claiming to be from ${params.platformName}.</p>`;
+  if (
+    await sendEmail({
+      to: params.email,
+      subject: `${params.platformName} withdrawal code: ${params.otp}`,
+      html,
+      platformName: params.platformName,
+    })
+  ) {
+    return { delivered: true, channel: "email" };
+  }
+
+  const text = `${params.platformName}: your withdrawal code is ${params.otp}. Expires in ${params.expiryMinutes} minutes. Never share this code.`;
+  if (await sendSms({ to: params.phone, text, platformName: params.platformName })) {
+    return { delivered: true, channel: "sms" };
+  }
+
+  console.log(`[notify] withdrawal OTP for ${params.email}: ${params.otp}`);
+  return { delivered: false, channel: "none" };
 }
 
 /**
@@ -33,49 +175,21 @@ export async function sendPasswordResetLink(params: {
   resetUrl: string;
   platformName: string;
 }): Promise<{ delivered: boolean; channel: "email" | "sms" | "none" }> {
-  const resendKey = process.env.RESEND_API_KEY;
-  if (resendKey) {
-    try {
-      const res = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${resendKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          from: `${params.platformName} <onboarding@resend.dev>`,
-          to: params.email,
-          subject: `Reset your ${params.platformName} password`,
-          html: `<p>Tap the link below to set a new password. It expires in 1 hour.</p><p><a href="${params.resetUrl}">${params.resetUrl}</a></p><p>If you didn't request this, you can ignore this email.</p>`,
-        }),
-      });
-      if (res.ok) return { delivered: true, channel: "email" };
-      console.error("[notify] Resend send failed", res.status, await res.text());
-    } catch (err) {
-      console.error("[notify] Resend send errored", err);
-    }
+  const html = `<p>Tap the link below to set a new password. It expires in 1 hour.</p><p><a href="${params.resetUrl}">${params.resetUrl}</a></p><p>If you didn't request this, you can ignore this email.</p>`;
+  if (
+    await sendEmail({
+      to: params.email,
+      subject: `Reset your ${params.platformName} password`,
+      html,
+      platformName: params.platformName,
+    })
+  ) {
+    return { delivered: true, channel: "email" };
   }
 
-  const termiiKey = process.env.TERMII_API_KEY;
-  if (termiiKey) {
-    try {
-      const res = await fetch("https://api.ng.termii.com/api/sms/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          api_key: termiiKey,
-          to: params.phone,
-          from: process.env.TERMII_SENDER_ID || params.platformName,
-          sms: `${params.platformName}: reset your password (expires in 1h): ${params.resetUrl}`,
-          type: "plain",
-          channel: "generic",
-        }),
-      });
-      if (res.ok) return { delivered: true, channel: "sms" };
-      console.error("[notify] Termii send failed", res.status, await res.text());
-    } catch (err) {
-      console.error("[notify] Termii send errored", err);
-    }
+  const text = `${params.platformName}: reset your password (expires in 1h): ${params.resetUrl}`;
+  if (await sendSms({ to: params.phone, text, platformName: params.platformName })) {
+    return { delivered: true, channel: "sms" };
   }
 
   console.log(`[notify] password reset link for ${params.email}: ${params.resetUrl}`);

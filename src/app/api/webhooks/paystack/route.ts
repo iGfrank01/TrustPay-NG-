@@ -4,6 +4,8 @@ import { prisma } from "@/lib/prisma";
 import { verifyPaystackSignature } from "@/lib/paystack";
 import { markFunded } from "@/lib/flows";
 import { sendDeliveryOtpToBuyer, alertSellerOrderFunded } from "@/lib/notify";
+import { getPlatformConfig } from "@/lib/config";
+import { formatNaira } from "@/lib/money";
 
 interface PaystackChargeSuccessData {
   id: number;
@@ -75,6 +77,7 @@ async function processEvent(
 
   const transaction = await prisma.escrowTransaction.findUnique({
     where: { reference },
+    include: { seller: true },
   });
 
   if (!transaction) {
@@ -111,13 +114,29 @@ async function processEvent(
     return markFunded(tx, transaction);
   });
 
+  const config = await getPlatformConfig();
+  const trackingUrl = `${process.env.NEXT_PUBLIC_APP_URL}/pay/${reference}`;
+  const amountFormatted = formatNaira(transaction.totalPaid);
+
   // buyerPhone/deliveryOtp are always set by the time a transaction is
   // FUNDED: Flow B's checkout form saves buyerPhone before payment is
   // initialized, and markFunded() always generates deliveryOtp.
-  await sendDeliveryOtpToBuyer(
-    funded.buyerPhone!,
-    funded.deliveryOtp!,
-    reference
-  );
-  await alertSellerOrderFunded(funded.sellerId, reference);
+  await sendDeliveryOtpToBuyer({
+    buyerPhone: funded.buyerPhone!,
+    otp: funded.deliveryOtp!,
+    reference,
+    itemTitle: transaction.title,
+    amountFormatted,
+    platformName: config.platformName,
+    trackingUrl,
+  });
+  await alertSellerOrderFunded({
+    sellerEmail: transaction.seller.email,
+    sellerPhone: transaction.seller.phone,
+    reference,
+    itemTitle: transaction.title,
+    amountFormatted,
+    platformName: config.platformName,
+    trackingUrl,
+  });
 }

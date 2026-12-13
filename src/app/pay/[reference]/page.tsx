@@ -7,6 +7,7 @@ import { verifyPaymentOnRedirect } from "@/lib/verify-redirect";
 import { getPlatformConfig } from "@/lib/config";
 import { CheckoutForm } from "./CheckoutForm";
 import { Tracker } from "./Tracker";
+import { SellerTrustBadge } from "./SellerTrustBadge";
 
 export default async function PayPage({
   params,
@@ -32,11 +33,19 @@ export default async function PayPage({
   // and fund it ourselves rather than leave the buyer stuck on the checkout
   // form until the webhook eventually shows up.
   if (transaction.status === "PENDING_PAYMENT" && (sp.trxref || sp.reference)) {
-    const verified = await verifyPaymentOnRedirect(transaction);
-    transaction = { ...transaction, ...verified };
+    transaction = await verifyPaymentOnRedirect(transaction);
   }
 
   const totalDue = transaction.itemAmount.add(transaction.deliveryFee);
+
+  const [completedCount, disputeCount] = await Promise.all([
+    prisma.escrowTransaction.count({
+      where: { sellerId: transaction.seller.id, status: "COMPLETED" },
+    }),
+    prisma.dispute.count({
+      where: { transaction: { sellerId: transaction.seller.id } },
+    }),
+  ]);
 
   return (
     <div className="mx-auto w-full max-w-md px-4 py-10">
@@ -58,6 +67,11 @@ export default async function PayPage({
               Sold by{" "}
               {transaction.seller.businessName || transaction.seller.fullName}
             </p>
+            <SellerTrustBadge
+              isVerifiedVendor={transaction.seller.isVerifiedVendor}
+              completedCount={completedCount}
+              disputeCount={disputeCount}
+            />
           </div>
           <StatusBadge status={transaction.status} />
         </div>
@@ -117,6 +131,8 @@ export default async function PayPage({
             sellerPhone={transaction.seller.phone}
             supportWhatsApp={config.supportWhatsApp}
             supportEmail={config.supportEmail}
+            totalPaid={transaction.totalPaid.toString()}
+            completedAt={transaction.completedAt?.toISOString() ?? null}
           />
         )}
       </div>

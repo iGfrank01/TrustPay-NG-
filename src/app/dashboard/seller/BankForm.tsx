@@ -1,10 +1,12 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useEffect, useState } from "react";
 import {
   setupSellerBankAction,
-  withdrawToBankAction,
+  requestWithdrawalOtpAction,
+  confirmWithdrawalOtpAction,
   type BankDetailsState,
+  type WithdrawOtpState,
   type WithdrawState,
 } from "@/app/actions/escrow";
 import { SubmitButton } from "@/components/SubmitButton";
@@ -12,6 +14,7 @@ import { formatNaira } from "@/lib/money";
 import type { BankListItem } from "@/lib/paystack";
 
 const bankInitial: BankDetailsState = {};
+const otpRequestInitial: WithdrawOtpState = {};
 const withdrawInitial: WithdrawState = {};
 
 export function BankForm({
@@ -31,10 +34,21 @@ export function BankForm({
     setupSellerBankAction,
     bankInitial
   );
-  const [withdrawState, withdrawAction] = useActionState(
-    withdrawToBankAction,
+  const [otpState, requestOtpAction] = useActionState(
+    requestWithdrawalOtpAction,
+    otpRequestInitial
+  );
+  const [withdrawState, confirmOtpAction] = useActionState(
+    confirmWithdrawalOtpAction,
     withdrawInitial
   );
+
+  const [otpRequested, setOtpRequested] = useState(false);
+  useEffect(() => {
+    if (otpState.otpRequested) setOtpRequested(true);
+  }, [otpState.otpRequested]);
+
+  const withdrawalDone = withdrawState.success;
 
   return (
     <div className="space-y-4">
@@ -79,25 +93,58 @@ export function BankForm({
         </form>
       )}
 
-      <form action={withdrawAction}>
-        {withdrawState.error && (
-          <p className="mb-2 text-sm text-rose-600">{withdrawState.error}</p>
-        )}
-        {withdrawState.success && withdrawState.queued && (
-          <p className="mb-2 text-sm text-emerald-600">
-            Withdrawal request submitted — payouts process within{" "}
-            {payoutSlaHours} hour{payoutSlaHours === 1 ? "" : "s"}.
+      {withdrawalDone ? (
+        <div className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+          {withdrawState.queued
+            ? `Withdrawal request submitted — payouts process within ${payoutSlaHours} hour${payoutSlaHours === 1 ? "" : "s"}.`
+            : "Withdrawal initiated."}
+        </div>
+      ) : !otpRequested ? (
+        <form action={requestOtpAction}>
+          {otpState.error && (
+            <p className="mb-2 text-sm text-rose-600">{otpState.error}</p>
+          )}
+          <SubmitButton pendingText="Sending code…" disabled={!hasRecipient}>
+            Withdraw to Bank
+          </SubmitButton>
+        </form>
+      ) : (
+        <form action={confirmOtpAction} className="space-y-2">
+          <p className="text-sm text-slate-600">
+            Enter the 6-digit code sent to your registered email/phone to
+            confirm this withdrawal.
           </p>
-        )}
-        {withdrawState.success && !withdrawState.queued && (
-          <p className="mb-2 text-sm text-emerald-600">
-            Withdrawal initiated.
-          </p>
-        )}
-        <SubmitButton pendingText="Withdrawing…" disabled={!hasRecipient}>
-          Withdraw to Bank
-        </SubmitButton>
-      </form>
+          {otpState.testOtp && (
+            <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 ring-1 ring-inset ring-amber-600/20">
+              Test mode (no email/SMS provider configured) — your code is{" "}
+              <span className="font-mono font-bold tracking-widest">
+                {otpState.testOtp}
+              </span>
+            </p>
+          )}
+          <input
+            name="otp"
+            inputMode="numeric"
+            maxLength={6}
+            placeholder="123456"
+            required
+            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-center text-lg tracking-[0.3em] focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
+          />
+          {withdrawState.error && (
+            <p className="text-sm text-rose-600">{withdrawState.error}</p>
+          )}
+          <SubmitButton pendingText="Confirming…">
+            Confirm Withdrawal
+          </SubmitButton>
+          <button
+            type="button"
+            onClick={() => setOtpRequested(false)}
+            className="w-full text-center text-xs text-slate-500 underline"
+          >
+            Cancel
+          </button>
+        </form>
+      )}
     </div>
   );
 }
