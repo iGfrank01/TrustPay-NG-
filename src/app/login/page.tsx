@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { getCurrentSeller } from "@/lib/session";
 import { getPlatformConfig } from "@/lib/config";
@@ -16,7 +17,9 @@ export default async function LoginPage() {
           {/* eslint-disable-next-line @next/next/no-img-element -- static vector logo, next/image's optimizer rejects SVG */}
           <img src="/logo.svg" alt={config.platformName} className="h-8 w-auto" />
         </div>
-        <LoginForm allowNewSignups={config.allowNewSignups} />
+        <Suspense fallback={null}>
+          <LoginForm allowNewSignups={config.allowNewSignups} />
+        </Suspense>
       </div>
     </div>
   );

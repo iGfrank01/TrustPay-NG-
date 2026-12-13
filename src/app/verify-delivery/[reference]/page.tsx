@@ -3,7 +3,6 @@ import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { getPlatformConfig } from "@/lib/config";
 import { OrderPageHeader } from "@/components/OrderPageHeader";
-import { OrderPageFooterActions } from "@/components/OrderPageFooterActions";
 import { OtpForm } from "./OtpForm";
 
 export default async function VerifyDeliveryPage({
@@ -51,12 +50,6 @@ export default async function VerifyDeliveryPage({
               >
                 View Official Receipt
               </Link>
-              <Link
-                href="/dashboard/seller"
-                className="block rounded-lg px-4 py-2.5 text-center text-sm font-semibold text-slate-700 ring-1 ring-inset ring-slate-300 hover:bg-slate-50"
-              >
-                Back to Seller Dashboard
-              </Link>
             </div>
           ) : (
             <p className="mt-6 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-500">
@@ -64,8 +57,6 @@ export default async function VerifyDeliveryPage({
             </p>
           )}
         </div>
-
-        <OrderPageFooterActions reference={transaction.reference} variant="verify" />
       </div>
     </div>
   );

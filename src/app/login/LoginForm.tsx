@@ -2,6 +2,7 @@
 
 import { useActionState, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { Eye, EyeOff } from "lucide-react";
 import { loginSellerAction, type LoginState } from "@/app/actions/auth";
 import { SubmitButton } from "@/components/SubmitButton";
@@ -12,7 +13,9 @@ type Mode = "signin" | "signup";
 
 export function LoginForm({ allowNewSignups }: { allowNewSignups: boolean }) {
   const [state, formAction] = useActionState(loginSellerAction, initialState);
-  const [mode, setMode] = useState<Mode>("signin");
+  const searchParams = useSearchParams();
+  const ref = searchParams.get("ref");
+  const [mode, setMode] = useState<Mode>(ref ? "signup" : "signin");
   const [showPassword, setShowPassword] = useState(false);
 
   return (
@@ -46,6 +49,7 @@ export function LoginForm({ allowNewSignups }: { allowNewSignups: boolean }) {
       </div>
 
       <form action={formAction} className="mt-6 space-y-4">
+        {mode === "signup" && ref && <input type="hidden" name="ref" value={ref} />}
         <div>
           <label className="block text-sm font-medium text-slate-700">Email</label>
           <input

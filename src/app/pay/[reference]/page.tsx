@@ -7,7 +7,6 @@ import { verifyPaymentOnRedirect } from "@/lib/verify-redirect";
 import { getPlatformConfig } from "@/lib/config";
 import { getAppOrigin } from "@/lib/url";
 import { OrderPageHeader } from "@/components/OrderPageHeader";
-import { OrderPageFooterActions } from "@/components/OrderPageFooterActions";
 import { CheckoutForm } from "./CheckoutForm";
 import { Tracker } from "./Tracker";
 import { SellerTrustBadge } from "./SellerTrustBadge";
@@ -145,8 +144,6 @@ export default async function PayPage({
           />
         )}
       </div>
-
-      <OrderPageFooterActions reference={transaction.reference} variant="pay" />
       </div>
     </div>
   );

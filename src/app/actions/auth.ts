@@ -20,6 +20,7 @@ const loginSchema = z.object({
   phone: z.string().optional(),
   fullName: z.string().optional(),
   businessName: z.string().optional(),
+  ref: z.string().optional(), // referral code, sign-up path only
 });
 
 export interface LoginState {
@@ -42,13 +43,14 @@ export async function loginSellerAction(
     phone: formData.get("phone") || undefined,
     fullName: formData.get("fullName") || undefined,
     businessName: formData.get("businessName") || undefined,
+    ref: formData.get("ref") || undefined,
   });
 
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
   }
 
-  const { email, password, phone, fullName, businessName } = parsed.data;
+  const { email, password, phone, fullName, businessName, ref } = parsed.data;
 
   let user = await prisma.user.findUnique({ where: { email } });
 
@@ -84,9 +86,23 @@ export async function loginSellerAction(
       return { error: "That phone number is already registered to another account" };
     }
 
+    let referredById: string | undefined;
+    if (ref) {
+      const referrer = await prisma.user.findUnique({ where: { referralCode: ref } });
+      if (referrer && referrer.role === "SELLER") referredById = referrer.id;
+    }
+
     const passwordHash = await hashPassword(password);
     user = await prisma.user.create({
-      data: { email, passwordHash, phone, fullName, businessName, role: "SELLER" },
+      data: {
+        email,
+        passwordHash,
+        phone,
+        fullName,
+        businessName,
+        role: "SELLER",
+        referredById,
+      },
     });
   }
 

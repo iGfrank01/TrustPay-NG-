@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import { SESSION_COOKIE, signSession, verifySession } from "@/lib/session-core";
@@ -33,7 +34,9 @@ export async function getSessionUserId(): Promise<string | null> {
   return await verifySession(token);
 }
 
-export async function getCurrentSeller() {
+// cache()'d so a layout and its child page (each calling this independently)
+// share one DB lookup per request instead of two.
+export const getCurrentSeller = cache(async function getCurrentSeller() {
   const userId = await getSessionUserId();
   if (!userId) return null;
 
@@ -41,9 +44,9 @@ export async function getCurrentSeller() {
   if (!user || user.role !== "SELLER") return null;
 
   return user;
-}
+});
 
-export async function getCurrentAdmin() {
+export const getCurrentAdmin = cache(async function getCurrentAdmin() {
   const userId = await getSessionUserId();
   if (!userId) return null;
 
@@ -51,4 +54,4 @@ export async function getCurrentAdmin() {
   if (!user || user.role !== "ADMIN") return null;
 
   return user;
-}
+});

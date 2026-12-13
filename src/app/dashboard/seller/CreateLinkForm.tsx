@@ -16,11 +16,13 @@ export function CreateLinkForm({ feeConfig }: { feeConfig: FeeConfig }) {
     createEscrowLinkAction,
     initialState
   );
+  const [title, setTitle] = useState("");
   const [itemAmount, setItemAmount] = useState("");
   const [deliveryFee, setDeliveryFee] = useState("");
   const [feePayer, setFeePayer] = useState<"SELLER" | "BUYER" | "SPLIT">(
     "BUYER"
   );
+  const [copied, setCopied] = useState(false);
 
   const preview = useMemo(() => {
     const item = Number(itemAmount);
@@ -33,24 +35,57 @@ export function CreateLinkForm({ feeConfig }: { feeConfig: FeeConfig }) {
     ? `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/pay/${state.reference}`
     : null;
 
+  const handleCopy = async () => {
+    if (!shareUrl) return;
+    await navigator.clipboard.writeText(shareUrl);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleShare = async () => {
+    if (!shareUrl) return;
+    const amountText = preview ? ` (${formatNaira(preview.totalPaid)})` : "";
+    const shareData = {
+      title: `${title || "Item"} — Secure Escrow Payment`,
+      text: `Pay safely for ${title || "this item"}${amountText} via TrustPay NG Escrow:`,
+      url: shareUrl,
+    };
+    if (navigator.share) {
+      try {
+        await navigator.share(shareData);
+        return;
+      } catch {
+        // user cancelled — fall through to clipboard fallback below
+      }
+    }
+    await handleCopy();
+  };
+
   if (shareUrl) {
     return (
       <div className="rounded-xl bg-emerald-50 p-4 ring-1 ring-emerald-600/20">
         <p className="text-sm font-medium text-emerald-800">
           Link created — share it on WhatsApp or Instagram:
         </p>
-        <div className="mt-2 flex items-center gap-2">
-          <input
-            readOnly
-            value={shareUrl}
-            className="flex-1 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-sm text-slate-700"
-          />
+        <input
+          readOnly
+          value={shareUrl}
+          className="mt-2 w-full rounded-lg border border-emerald-200 bg-white px-3 py-2 text-sm text-slate-700"
+        />
+        <div className="mt-2 grid grid-cols-2 gap-2">
           <button
             type="button"
-            onClick={() => navigator.clipboard.writeText(shareUrl)}
+            onClick={handleCopy}
+            className="rounded-lg bg-white px-3 py-2 text-sm font-medium text-emerald-700 ring-1 ring-inset ring-emerald-300 hover:bg-emerald-100"
+          >
+            {copied ? "Copied!" : "Copy"}
+          </button>
+          <button
+            type="button"
+            onClick={handleShare}
             className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-700"
           >
-            Copy
+            Share
           </button>
         </div>
         {/* Full reload, not client nav: resets this form's useActionState result. */}
@@ -70,6 +105,8 @@ export function CreateLinkForm({ feeConfig }: { feeConfig: FeeConfig }) {
         <input
           name="title"
           required
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
           placeholder="iPhone 13 Pro, 128GB"
           className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
         />

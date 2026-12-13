@@ -1,0 +1,67 @@
+import { redirect } from "next/navigation";
+import { getCurrentSeller } from "@/lib/session";
+import { logoutAction } from "@/app/actions/auth";
+
+export default async function SellerAccountPage() {
+  const seller = await getCurrentSeller();
+  if (!seller) redirect("/login");
+
+  return (
+    <div className="mx-auto w-full max-w-md space-y-6">
+      <h1 className="text-xl font-semibold text-slate-900">Account &amp; Profile</h1>
+
+      <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-900/5">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <p className="text-lg font-semibold text-slate-900">
+              {seller.businessName || seller.fullName}
+            </p>
+            {seller.businessName && (
+              <p className="text-sm text-slate-500">{seller.fullName}</p>
+            )}
+          </div>
+          {seller.isVerifiedVendor && (
+            <span className="shrink-0 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+              ✓ Verified Vendor
+            </span>
+          )}
+        </div>
+        <dl className="mt-4 space-y-2 border-t border-slate-100 pt-4 text-sm">
+          <div className="flex justify-between">
+            <dt className="text-slate-500">Email</dt>
+            <dd className="text-slate-900">{seller.email}</dd>
+          </div>
+          <div className="flex justify-between">
+            <dt className="text-slate-500">Phone</dt>
+            <dd className="text-slate-900">{seller.phone}</dd>
+          </div>
+          <div className="flex justify-between">
+            <dt className="text-slate-500">Member since</dt>
+            <dd className="text-slate-900">
+              {seller.createdAt.toLocaleDateString("en-NG")}
+            </dd>
+          </div>
+        </dl>
+      </section>
+
+      <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-900/5">
+        <h2 className="text-sm font-semibold text-slate-900">Security</h2>
+        <p className="mt-2 text-sm text-slate-600">
+          Reset your password any time from the sign-in page.
+        </p>
+        <a
+          href="/forgot-password"
+          className="mt-2 inline-block text-sm font-semibold text-brand hover:underline"
+        >
+          Change Password
+        </a>
+      </section>
+
+      <form action={logoutAction}>
+        <button className="w-full rounded-lg px-4 py-2.5 text-center text-sm font-semibold text-rose-600 ring-1 ring-inset ring-rose-200 hover:bg-rose-50">
+          Sign Out
+        </button>
+      </form>
+    </div>
+  );
+}

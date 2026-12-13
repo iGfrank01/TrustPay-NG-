@@ -63,6 +63,10 @@ model User {
   suspendedReason        String?
   isVerifiedVendor       Boolean   @default(false)
   customFeePercent       Float? // VIP/partner override of PlatformConfig.escrowFeePercent for this seller
+  referralCode           String?   @unique // lazily generated the first time this seller opens Refer & Earn
+  referredById           String? // another User.id, if this account signed up via a ?ref=CODE referral link
+  referredBy             User?     @relation("Referrals", fields: [referredById], references: [id])
+  referrals              User[]    @relation("Referrals")
   passwordResetToken     String?   @unique
   passwordResetExpiresAt DateTime?
   withdrawalOtpHash      String? // scrypt hash of the current 6-digit withdrawal OTP, if one is outstanding
@@ -74,6 +78,7 @@ model User {
   purchases      EscrowTransaction[] @relation("BuyerTransactions")
   payoutRequests PayoutRequest[]
 
+  @@index([referredById])
   @@map("users")
 }
 
@@ -203,6 +208,8 @@ model PlatformConfig {
   allowNewSignups            Boolean  @default(true)
   payoutsEnabled             Boolean  @default(true)
   requireBankVerification    Boolean  @default(true)
+  referralBonusKobo          Int      @default(0) // flat bonus credited per active vendor a seller refers (0 = disabled)
+  referralCommissionPercent  Float    @default(0) // ongoing % of a referred vendor's escrow fees (0 = disabled)
   announcementBanner         String?
   updatedAt                  DateTime @updatedAt
 
