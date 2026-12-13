@@ -112,7 +112,7 @@ export default async function VendorStorefrontPage({
 
   return (
     <div className="mx-auto w-full max-w-md pb-10">
-      <OrderPageHeader platformName={config.platformName} />
+      <OrderPageHeader platformName={config.platformName} ownerId={seller.id} />
 
       <div className="px-4 py-6">
         <div className="rounded-2xl bg-white p-6 text-center shadow-sm ring-1 ring-slate-900/5">
@@ -219,7 +219,7 @@ export default async function VendorStorefrontPage({
           released to the seller after you confirm delivery.
         </p>
 
-        <SellerConversionCard allowNewSignups={config.allowNewSignups} />
+        <SellerConversionCard allowNewSignups={config.allowNewSignups} ownerId={seller.id} />
       </div>
     </div>
   );

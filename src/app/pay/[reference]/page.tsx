@@ -64,7 +64,7 @@ export default async function PayPage({
 
   return (
     <div className="mx-auto w-full max-w-md pb-10">
-      <OrderPageHeader platformName={config.platformName} />
+      <OrderPageHeader platformName={config.platformName} ownerId={transaction.sellerId} />
 
       <div className="px-4 py-6">
       <div className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-900/5">
@@ -171,7 +171,10 @@ export default async function PayPage({
         )}
       </div>
 
-      <SellerConversionCard allowNewSignups={config.allowNewSignups} />
+      <SellerConversionCard
+        allowNewSignups={config.allowNewSignups}
+        ownerId={transaction.sellerId}
+      />
       </div>
     </div>
   );

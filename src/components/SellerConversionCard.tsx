@@ -3,16 +3,21 @@ import { getCurrentSeller } from "@/lib/session";
 
 /** Subtle seller-acquisition CTA shown below the escrow-protection notice on
  *  buyer-facing storefront/checkout pages. Hidden when new sign-ups are
- *  closed (nowhere useful to send the tap) or the viewer is already signed
- *  in as a seller. */
+ *  closed (nowhere useful to send the tap). When `ownerId` is given (the
+ *  storefront/order's own seller), only that seller has it hidden — anyone
+ *  else, including a different signed-in seller just browsing, still sees
+ *  the invite. Without `ownerId`, any signed-in seller has it hidden. */
 export async function SellerConversionCard({
   allowNewSignups,
+  ownerId,
 }: {
   allowNewSignups: boolean;
+  ownerId?: string;
 }) {
   if (!allowNewSignups) return null;
   const seller = await getCurrentSeller();
-  if (seller) return null;
+  const isOwner = ownerId !== undefined ? seller?.id === ownerId : Boolean(seller);
+  if (isOwner) return null;
 
   return (
     <div className="mt-4 rounded-xl bg-slate-50 p-4 text-center ring-1 ring-slate-900/5">
