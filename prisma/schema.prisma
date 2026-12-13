@@ -16,9 +16,9 @@ enum Role {
 }
 
 enum KYCStatus {
-  UNVERIFIED
+  NONE
   PENDING
-  VERIFIED
+  APPROVED
   REJECTED
 }
 
@@ -52,7 +52,13 @@ model User {
   fullName               String
   businessName           String?
   role                   Role      @default(BUYER)
-  kycStatus              KYCStatus @default(UNVERIFIED)
+  kycStatus              KYCStatus @default(NONE) // NONE/PENDING/APPROVED/REJECTED for the Tier 2/3 verification workflow below
+  kycTier                Int       @default(1) // 1 = unverified default, 2 = NIN/BVN verified, 3 = CAC business verified
+  kycIdType              String? // "NIN" | "BVN" | "CAC" — whichever the seller's pending/approved submission used
+  kycIdNumber            String?
+  kycDocumentUrl         String?
+  kycRejectionReason     String?
+  kycSubmittedAt         DateTime?
   bvnOrNinHash           String?
   bankCode               String?
   accountNumber          String?
@@ -83,23 +89,27 @@ model User {
 }
 
 model EscrowTransaction {
-  id                String       @id @default(cuid())
-  reference         String       @unique // e.g. TRX-89234-NG — stable, shown to buyer/seller, never sent to Paystack
-  paystackReference String?      @unique // unique per checkout attempt (reference-<timestamp>), since Paystack rejects a reused reference on retry
-  title             String
-  description       String
-  itemAmount        Decimal      @db.Decimal(12, 2)
-  deliveryFee       Decimal      @db.Decimal(12, 2)
-  escrowFee         Decimal      @db.Decimal(12, 2) // platform revenue, 1.5% to 2.5%
-  feePercentApplied Float        @default(2.0) // snapshot of the % actually used at creation — PlatformConfig changes never retroactively shift an existing order
-  feePayer          FeePayer     @default(BUYER) // who the escrow fee is charged to
-  totalPaid         Decimal      @db.Decimal(12, 2)
-  status            EscrowStatus @default(PENDING_PAYMENT)
-  deliveryOtp       String? // 4-digit, set on funding; buyer only — never expose to seller
-  dispatchProofUrl  String?
-  buyerName         String? // filled at Flow B (checkout), unset while still a bare link
-  deliveryAddress   String?
-  buyerPhone        String?
+  id                    String       @id @default(cuid())
+  reference             String       @unique // e.g. TRX-89234-NG — stable, shown to buyer/seller, never sent to Paystack
+  paystackReference     String?      @unique // unique per checkout attempt (reference-<timestamp>), since Paystack rejects a reused reference on retry
+  title                 String
+  description           String
+  itemAmount            Decimal      @db.Decimal(12, 2)
+  deliveryFee           Decimal      @db.Decimal(12, 2)
+  escrowFee             Decimal      @db.Decimal(12, 2) // platform revenue, 1.5% to 2.5%
+  feePercentApplied     Float        @default(2.0) // snapshot of the % actually used at creation — PlatformConfig changes never retroactively shift an existing order
+  feePayer              FeePayer     @default(BUYER) // who the escrow fee is charged to
+  totalPaid             Decimal      @db.Decimal(12, 2)
+  paymentMode           String       @default("FULL") // "FULL" | "DEPOSIT" — Commitment Deposit mode escrows only a % of itemAmount, buyer pays the balance directly to the seller on delivery
+  depositPercent        Int          @default(100) // % of itemAmount actually escrowed; 100 in FULL mode, snapshot of the seller's chosen % in DEPOSIT mode
+  upfrontAmountKobo     Int? // DEPOSIT mode only: what the buyer actually pays via Paystack (deposit + delivery fee + buyer's fee share)
+  balanceOnDeliveryKobo Int? // DEPOSIT mode only: remaining item balance the buyer pays the seller directly on delivery — never escrowed
+  status                EscrowStatus @default(PENDING_PAYMENT)
+  deliveryOtp           String? // 4-digit, set on funding; buyer only — never expose to seller
+  dispatchProofUrl      String?
+  buyerName             String? // filled at Flow B (checkout), unset while still a bare link
+  deliveryAddress       String?
+  buyerPhone            String?
 
   sellerId String
   seller   User   @relation("SellerTransactions", fields: [sellerId], references: [id])
@@ -203,7 +213,9 @@ model PlatformConfig {
   minEscrowFeeKobo           Int      @default(10000)
   maxEscrowFeeKobo           Int      @default(5000000)
   minOrderAmountKobo         Int      @default(100000)
-  maxOrderAmountNaira        Int      @default(500000000) // stored in Naira directly, NOT kobo, to stay within Postgres Int range at high ticket sizes (e.g. vehicles)
+  maxOrderAmountNaira        Int      @default(500000000) // stored in Naira directly, NOT kobo, to stay within Postgres Int range at high ticket sizes (e.g. vehicles); Tier 3 (fully KYC-verified) cap
+  tier1MaxOrderNaira         Int      @default(250000) // default/unverified seller order cap
+  tier2MaxOrderNaira         Int      @default(5000000) // NIN/BVN-verified seller order cap
   minWithdrawalKobo          Int      @default(100000)
   withdrawalOtpExpiryMinutes Int      @default(10)
   autoReleaseHours           Int      @default(24)
@@ -214,6 +226,8 @@ model PlatformConfig {
   referralsEnabled           Boolean  @default(true) // master switch for the affiliate/referral program
   referralBonusKobo          Int      @default(0) // flat bonus credited per active vendor a seller refers (0 = disabled)
   referralCommissionPercent  Float    @default(0) // ongoing % of a referred vendor's escrow fees (0 = disabled)
+  allowDepositMode           Boolean  @default(true) // master switch for Commitment Deposit checkout
+  defaultDepositPercent      Int      @default(20) // pre-selected deposit % when a seller enables Deposit mode
   announcementBanner         String?
   updatedAt                  DateTime @updatedAt
 

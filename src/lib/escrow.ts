@@ -54,6 +54,22 @@ export function splitFee(
   return { buyerShare: round2(fee - sellerShare), sellerShare };
 }
 
+/** Selectable deposit percentages for Commitment Deposit mode (the default comes from PlatformConfig.defaultDepositPercent). */
+export const DEPOSIT_PERCENT_OPTIONS = [10, 20, 30, 50] as const;
+
+/** The per-seller order ceiling, from their KYC tier and PlatformConfig's 3 tier caps. */
+export interface TierCapsConfig {
+  tier1MaxOrderNaira: number;
+  tier2MaxOrderNaira: number;
+  maxOrderAmountNaira: number; // Tier 3 cap
+}
+
+export function getSellerOrderCap(kycTier: number, caps: TierCapsConfig): number {
+  if (kycTier >= 3) return caps.maxOrderAmountNaira;
+  if (kycTier === 2) return caps.tier2MaxOrderNaira;
+  return caps.tier1MaxOrderNaira;
+}
+
 /**
  * Computes the escrow fee from itemAmount (rate and min/max caps from
  * `feeConfig`), splits it per feePayer, then derives totalPaid (buyer's

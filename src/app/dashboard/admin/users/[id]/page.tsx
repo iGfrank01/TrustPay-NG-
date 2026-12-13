@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { formatNaira } from "@/lib/money";
 import { StatusBadge } from "@/components/StatusBadge";
 import { UserRow, type LedgerEntryView } from "../../UserRow";
+import KycReviewCard from "./KycReviewCard";
 
 export default async function AdminUserDetailPage({
   params,
@@ -82,6 +83,18 @@ export default async function AdminUserDetailPage({
           ledger: ledgerView,
         }}
       />
+
+      {user.role === "SELLER" && (
+        <KycReviewCard
+          userId={user.id}
+          kycTier={user.kycTier}
+          kycStatus={user.kycStatus}
+          kycIdType={user.kycIdType}
+          kycIdNumber={user.kycIdNumber}
+          kycDocumentUrl={user.kycDocumentUrl}
+          kycSubmittedAt={user.kycSubmittedAt?.toISOString() ?? null}
+        />
+      )}
 
       {user.role === "SELLER" && (
         <section className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-900/5 sm:p-5">

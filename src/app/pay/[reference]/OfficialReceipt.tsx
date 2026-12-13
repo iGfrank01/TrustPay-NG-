@@ -33,6 +33,9 @@ interface ReceiptData {
   completedAt: string | null;
   platformName: string;
   receiptUrl: string;
+  paymentMode?: string;
+  upfrontAmountFormatted?: string;
+  balanceOnDeliveryFormatted?: string;
 }
 
 const CANVAS_W = 1000;
@@ -100,12 +103,16 @@ function drawReceipt(canvas: HTMLCanvasElement, data: ReceiptData) {
   // Body rows
   const left = 60;
   const right = CANVAS_W - 60;
+  const isDeposit = data.paymentMode === "DEPOSIT";
   const rows: [string, string, boolean?][] = [
     ["Reference", data.reference],
     ["Item", data.title],
     ["Seller", data.sellerName],
     ["Buyer", data.buyerName],
-    ["Gross Amount", formatNaira(data.totalPaid)],
+    [isDeposit ? "Paid into Escrow Upfront" : "Gross Amount", formatNaira(data.totalPaid)],
+    ...(isDeposit && data.balanceOnDeliveryFormatted
+      ? ([["Balance Payable on Delivery", data.balanceOnDeliveryFormatted]] as [string, string][])
+      : []),
     ["Escrow Fee", formatNaira(data.escrowFee)],
     ["Net Released", formatNaira(data.payout), true],
     [
@@ -242,7 +249,13 @@ export function OfficialReceipt(props: ReceiptData) {
         <Row label="Item" value={props.title} />
         <Row label="Seller" value={props.sellerName} />
         <Row label="Buyer" value={props.buyerName} />
-        <Row label="Gross Amount" value={formatNaira(props.totalPaid)} />
+        <Row
+          label={props.paymentMode === "DEPOSIT" ? "Paid into Escrow Upfront" : "Gross Amount"}
+          value={formatNaira(props.totalPaid)}
+        />
+        {props.paymentMode === "DEPOSIT" && props.balanceOnDeliveryFormatted && (
+          <Row label="Balance Payable on Delivery" value={props.balanceOnDeliveryFormatted} />
+        )}
         <Row label="Escrow Fee" value={formatNaira(props.escrowFee)} />
         <Row label="Net Released" value={formatNaira(props.payout)} bold />
         <Row

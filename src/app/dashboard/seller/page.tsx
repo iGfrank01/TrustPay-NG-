@@ -36,7 +36,11 @@ export default async function SellerHomePage() {
       <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-900/5">
         <h2 className="text-sm font-semibold text-slate-900">New Escrow Link</h2>
         <div className="mt-4">
-          <CreateLinkForm feeConfig={feeConfig} />
+          <CreateLinkForm
+            feeConfig={feeConfig}
+            allowDepositMode={config.allowDepositMode}
+            defaultDepositPercent={config.defaultDepositPercent}
+          />
         </div>
       </section>
     </div>

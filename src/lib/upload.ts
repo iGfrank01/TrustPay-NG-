@@ -48,6 +48,11 @@ export function saveDispatchProof(file: File, reference: string): Promise<string
   return saveFile(file, "dispatch", reference);
 }
 
+/** Seller KYC Tier 2/3 submission: ID photo or CAC registration document. */
+export function saveKycDocument(file: File, userId: string): Promise<string> {
+  return saveFile(file, "kyc", userId);
+}
+
 /** Flow E: buyer's unboxing evidence when reporting a problem. Non-empty
  *  files are saved in parallel; any that fail validation are skipped rather
  *  than failing the whole submission. */

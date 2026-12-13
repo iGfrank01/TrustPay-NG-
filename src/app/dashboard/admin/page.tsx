@@ -1,4 +1,5 @@
-import { TrendingUp, Wallet, Lock, Users as UsersIcon, AlertTriangle, Receipt } from "lucide-react";
+import Link from "next/link";
+import { TrendingUp, Wallet, Lock, Users as UsersIcon, AlertTriangle, Receipt, BadgeCheck } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { formatNaira } from "@/lib/money";
 import { Kpi } from "@/components/admin/Kpi";
@@ -21,7 +22,7 @@ const ACTIVE_ESCROW_STATUSES = new Set([
 ]);
 
 export default async function AdminOverviewPage() {
-  const [transactions, pendingPayouts, paidPayouts, sellerCount, buyerCount] =
+  const [transactions, pendingPayouts, paidPayouts, sellerCount, buyerCount, pendingKyc] =
     await Promise.all([
       prisma.escrowTransaction.findMany({
         select: {
@@ -45,6 +46,10 @@ export default async function AdminOverviewPage() {
       }),
       prisma.user.count({ where: { role: "SELLER" } }),
       prisma.user.count({ where: { role: "BUYER" } }),
+      prisma.user.findMany({
+        where: { kycStatus: "PENDING" },
+        orderBy: { kycSubmittedAt: "asc" },
+      }),
     ]);
 
   const disputedOrdersRaw = await prisma.escrowTransaction.findMany({
@@ -137,6 +142,32 @@ export default async function AdminOverviewPage() {
           )}
           {disputedOrders.map((order) => (
             <DisputeCard key={order.reference} {...order} />
+          ))}
+        </div>
+      </section>
+
+      <section>
+        <h2 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+          <BadgeCheck className="h-4 w-4 text-indigo-500" />
+          Pending KYC Reviews
+        </h2>
+        <div className="mt-3 space-y-2">
+          {pendingKyc.length === 0 && (
+            <p className="text-sm text-slate-500">No pending KYC submissions.</p>
+          )}
+          {pendingKyc.map((u) => (
+            <Link
+              key={u.id}
+              href={`/dashboard/admin/users/${u.id}`}
+              className="flex items-center justify-between gap-2 rounded-lg bg-indigo-50 px-3 py-2.5 text-xs ring-1 ring-inset ring-indigo-100 hover:bg-indigo-100"
+            >
+              <span className="font-medium text-indigo-800">
+                {u.businessName || u.fullName}
+              </span>
+              <span className="text-indigo-600">
+                {u.kycIdType} · Tier {u.kycIdType === "CAC" ? 3 : 2} request
+              </span>
+            </Link>
           ))}
         </div>
       </section>

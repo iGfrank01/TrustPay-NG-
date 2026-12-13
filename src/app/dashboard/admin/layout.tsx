@@ -14,10 +14,11 @@ export default async function AdminLayout({
 
   const config = await getPlatformConfig();
 
-  const [openDisputeCount, pendingPayoutCount, userCount] = await Promise.all([
+  const [openDisputeCount, pendingPayoutCount, userCount, pendingKycCount] = await Promise.all([
     prisma.dispute.count({ where: { status: "OPEN" } }),
     prisma.payoutRequest.count({ where: { status: "PENDING_MANUAL" } }),
     prisma.user.count({ where: { role: { in: ["SELLER", "BUYER"] } } }),
+    prisma.user.count({ where: { kycStatus: "PENDING" } }),
   ]);
 
   return (
@@ -25,7 +26,7 @@ export default async function AdminLayout({
       platformName={config.platformName}
       adminEmail={admin.email}
       badges={{
-        overview: openDisputeCount + pendingPayoutCount,
+        overview: openDisputeCount + pendingPayoutCount + pendingKycCount,
         users: userCount,
       }}
     >

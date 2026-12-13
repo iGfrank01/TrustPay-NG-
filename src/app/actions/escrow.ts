@@ -7,7 +7,7 @@ import { headers } from "next/headers";
 import { Prisma, type User } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getCurrentSeller } from "@/lib/session";
-import { calculateFees, splitFee } from "@/lib/escrow";
+import { calculateFees, splitFee, getSellerOrderCap } from "@/lib/escrow";
 import { generateReference } from "@/lib/reference";
 import { nairaToKobo, koboToNaira, formatNaira } from "@/lib/money";
 import { getPlatformConfig, resolveSellerFeePercent } from "@/lib/config";
@@ -52,6 +52,8 @@ const createLinkSchema = z.object({
   itemAmount: z.coerce.number().positive("Enter a valid price"),
   deliveryFee: z.coerce.number().min(0, "Enter a valid delivery fee"),
   feePayer: z.enum(["SELLER", "BUYER", "SPLIT"]),
+  paymentMode: z.enum(["FULL", "DEPOSIT"]).default("FULL"),
+  depositPercent: z.coerce.number().int().min(1).max(99).optional(),
 });
 
 export interface CreateLinkState {
@@ -79,13 +81,16 @@ export async function createEscrowLinkAction(
     itemAmount: formData.get("itemAmount"),
     deliveryFee: formData.get("deliveryFee"),
     feePayer: formData.get("feePayer"),
+    paymentMode: formData.get("paymentMode") || "FULL",
+    depositPercent: formData.get("depositPercent") || undefined,
   });
 
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
   }
 
-  const { title, description, itemAmount, deliveryFee, feePayer } = parsed.data;
+  const { title, description, itemAmount, deliveryFee, feePayer, paymentMode } =
+    parsed.data;
 
   const config = await getPlatformConfig();
   const minOrder = koboToNaira(config.minOrderAmountKobo);
@@ -96,12 +101,48 @@ export async function createEscrowLinkAction(
     };
   }
 
+  const tierCap = getSellerOrderCap(seller.kycTier, config);
+  if (itemAmount > tierCap) {
+    const nextTier = seller.kycTier >= 2 ? 3 : 2;
+    const nextTierCap =
+      nextTier === 3 ? config.maxOrderAmountNaira : config.tier2MaxOrderNaira;
+    const nextTierRequirement = nextTier === 3 ? "CAC Business Reg" : "NIN/BVN";
+    return {
+      error: `Your Tier ${seller.kycTier} account supports orders up to ${formatNaira(
+        tierCap
+      )}. Upgrade to Tier ${nextTier} (${nextTierRequirement}) in Account Settings to unlock up to ${formatNaira(
+        nextTierCap
+      )}.`,
+    };
+  }
+
+  if (paymentMode === "DEPOSIT" && !config.allowDepositMode) {
+    return { error: "Commitment Deposit checkout is currently disabled" };
+  }
+
+  const depositPercent =
+    paymentMode === "DEPOSIT" ? parsed.data.depositPercent ?? config.defaultDepositPercent : 100;
+  if (paymentMode === "DEPOSIT" && (depositPercent < 1 || depositPercent > 99)) {
+    return { error: "Deposit percent must be between 1% and 99%" };
+  }
+
+  // The fee base: in DEPOSIT mode the platform only escrows (and charges a fee
+  // on) the deposit slice — the remaining item balance is paid directly to
+  // the seller on delivery and never touches escrow.
+  const feeBaseAmount =
+    paymentMode === "DEPOSIT"
+      ? Math.round(itemAmount * (depositPercent / 100) * 100) / 100
+      : itemAmount;
+
   const feePercent = resolveSellerFeePercent(seller, config);
-  const fees = calculateFees(itemAmount, deliveryFee, feePayer, {
+  const fees = calculateFees(feeBaseAmount, deliveryFee, feePayer, {
     feePercent,
     minFeeKobo: config.minEscrowFeeKobo,
     maxFeeKobo: config.maxEscrowFeeKobo,
   });
+
+  const balanceOnDelivery =
+    paymentMode === "DEPOSIT" ? Math.round((itemAmount - feeBaseAmount) * 100) / 100 : null;
 
   for (let attempt = 0; attempt < MAX_REFERENCE_RETRIES; attempt++) {
     try {
@@ -116,6 +157,11 @@ export async function createEscrowLinkAction(
           feePercentApplied: fees.feePercentApplied,
           feePayer,
           totalPaid: fees.totalPaid,
+          paymentMode,
+          depositPercent,
+          upfrontAmountKobo: paymentMode === "DEPOSIT" ? nairaToKobo(fees.totalPaid) : null,
+          balanceOnDeliveryKobo:
+            balanceOnDelivery !== null ? nairaToKobo(balanceOnDelivery) : null,
           sellerId: seller.id,
         },
       });

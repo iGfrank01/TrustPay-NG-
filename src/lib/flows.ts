@@ -10,6 +10,18 @@ import { splitFee } from "@/lib/escrow";
 
 export class EscrowFlowError extends Error {}
 
+/**
+ * The portion of itemAmount actually sitting in escrow and payable to the
+ * seller on release. In FULL mode (depositPercent 100) this is itemAmount
+ * itself; in DEPOSIT mode it's the snapshot deposit % of itemAmount — the
+ * remaining balance was paid directly to the seller on delivery and never
+ * touched escrow, so it must never be paid out again here.
+ */
+function escrowedItemAmount(transaction: EscrowTransaction) {
+  if (transaction.paymentMode !== "DEPOSIT") return transaction.itemAmount;
+  return transaction.itemAmount.mul(transaction.depositPercent).div(100);
+}
+
 /** Flow B: payment confirmed -> FUNDED, buyer's delivery OTP is generated. */
 export async function markFunded(
   tx: Prisma.TransactionClient,
@@ -110,7 +122,7 @@ export async function claimAuthorizedRelease(
   }
 
   const { sellerShare } = splitFee(transaction.escrowFee, transaction.feePayer);
-  const payout = transaction.itemAmount
+  const payout = escrowedItemAmount(transaction)
     .add(transaction.deliveryFee)
     .sub(sellerShare);
 
@@ -148,7 +160,7 @@ export async function releaseFunds(
   }
 
   const { sellerShare } = splitFee(transaction.escrowFee, transaction.feePayer);
-  const payout = transaction.itemAmount
+  const payout = escrowedItemAmount(transaction)
     .add(transaction.deliveryFee)
     .sub(sellerShare);
 
@@ -265,7 +277,7 @@ export async function resolveDisputeReleaseToSeller(
   }
 
   const { sellerShare } = splitFee(transaction.escrowFee, transaction.feePayer);
-  const payout = transaction.itemAmount
+  const payout = escrowedItemAmount(transaction)
     .add(transaction.deliveryFee)
     .sub(sellerShare);
 
@@ -319,7 +331,7 @@ export async function forceReleaseFunds(
   }
 
   const { sellerShare } = splitFee(transaction.escrowFee, transaction.feePayer);
-  const payout = transaction.itemAmount
+  const payout = escrowedItemAmount(transaction)
     .add(transaction.deliveryFee)
     .sub(sellerShare);
 

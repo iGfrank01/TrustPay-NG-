@@ -578,6 +578,8 @@ const configSchema = z.object({
   minEscrowFeeKobo: z.coerce.number().int().min(0),
   maxEscrowFeeKobo: z.coerce.number().int().min(0),
   minOrderAmountKobo: z.coerce.number().int().min(0),
+  tier1MaxOrderNaira: z.coerce.number().int().min(0),
+  tier2MaxOrderNaira: z.coerce.number().int().min(0),
   maxOrderAmountNaira: z.coerce.number().int().min(0),
   minWithdrawalKobo: z.coerce.number().int().min(0),
   autoReleaseHours: z.coerce.number().int().min(1),
@@ -585,6 +587,8 @@ const configSchema = z.object({
   allowNewSignups: z.coerce.boolean(),
   payoutsEnabled: z.coerce.boolean(),
   requireBankVerification: z.coerce.boolean(),
+  allowDepositMode: z.coerce.boolean(),
+  defaultDepositPercent: z.coerce.number().int().min(1).max(99),
   announcementBanner: z.string().optional().default(""),
 });
 
@@ -603,6 +607,8 @@ export async function updatePlatformConfigAction(
     minEscrowFeeKobo: formData.get("minEscrowFeeKobo"),
     maxEscrowFeeKobo: formData.get("maxEscrowFeeKobo"),
     minOrderAmountKobo: formData.get("minOrderAmountKobo"),
+    tier1MaxOrderNaira: formData.get("tier1MaxOrderNaira"),
+    tier2MaxOrderNaira: formData.get("tier2MaxOrderNaira"),
     maxOrderAmountNaira: formData.get("maxOrderAmountNaira"),
     minWithdrawalKobo: formData.get("minWithdrawalKobo"),
     autoReleaseHours: formData.get("autoReleaseHours"),
@@ -610,6 +616,8 @@ export async function updatePlatformConfigAction(
     allowNewSignups: formData.get("allowNewSignups") === "on",
     payoutsEnabled: formData.get("payoutsEnabled") === "on",
     requireBankVerification: formData.get("requireBankVerification") === "on",
+    allowDepositMode: formData.get("allowDepositMode") === "on",
+    defaultDepositPercent: formData.get("defaultDepositPercent"),
     announcementBanner: formData.get("announcementBanner") ?? "",
   });
 
@@ -620,8 +628,14 @@ export async function updatePlatformConfigAction(
   if (parsed.data.minEscrowFeeKobo > parsed.data.maxEscrowFeeKobo) {
     return { error: "Min fee cap cannot exceed the max fee cap" };
   }
-  if (koboToNaira(parsed.data.minOrderAmountKobo) > parsed.data.maxOrderAmountNaira) {
-    return { error: "Min order amount cannot exceed the max order amount" };
+  if (koboToNaira(parsed.data.minOrderAmountKobo) > parsed.data.tier1MaxOrderNaira) {
+    return { error: "Min order amount cannot exceed the Tier 1 cap" };
+  }
+  if (parsed.data.tier1MaxOrderNaira > parsed.data.tier2MaxOrderNaira) {
+    return { error: "Tier 1 cap cannot exceed the Tier 2 cap" };
+  }
+  if (parsed.data.tier2MaxOrderNaira > parsed.data.maxOrderAmountNaira) {
+    return { error: "Tier 2 cap cannot exceed the Tier 3 (max) cap" };
   }
 
   const before = await getPlatformConfig();
@@ -647,6 +661,8 @@ export async function updatePlatformConfigAction(
         minEscrowFeeKobo: before.minEscrowFeeKobo,
         maxEscrowFeeKobo: before.maxEscrowFeeKobo,
         minOrderAmountKobo: before.minOrderAmountKobo,
+        tier1MaxOrderNaira: before.tier1MaxOrderNaira,
+        tier2MaxOrderNaira: before.tier2MaxOrderNaira,
         maxOrderAmountNaira: before.maxOrderAmountNaira,
         minWithdrawalKobo: before.minWithdrawalKobo,
         autoReleaseHours: before.autoReleaseHours,
@@ -654,6 +670,8 @@ export async function updatePlatformConfigAction(
         allowNewSignups: before.allowNewSignups,
         payoutsEnabled: before.payoutsEnabled,
         requireBankVerification: before.requireBankVerification,
+        allowDepositMode: before.allowDepositMode,
+        defaultDepositPercent: before.defaultDepositPercent,
         announcementBanner: before.announcementBanner,
       },
       newValue: { ...rest, announcementBanner: announcementBanner || null },
@@ -773,4 +791,135 @@ export async function resetUserPasswordAction(
 
   revalidatePath(`/dashboard/admin/users/${target.id}`);
   return { newPassword };
+}
+
+// ---------------------------------------------------------------------------
+// KYC Tier Review
+// ---------------------------------------------------------------------------
+
+export interface KycReviewState {
+  error?: string;
+  success?: boolean;
+}
+
+/** Approves a seller's pending Tier 2 (NIN/BVN) or Tier 3 (CAC) submission — the tier is inferred from which doc type they submitted. */
+export async function approveKycAction(
+  _prevState: KycReviewState,
+  formData: FormData
+): Promise<KycReviewState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+
+  const parsed = userIdSchema.safeParse({ userId: formData.get("userId") });
+  if (!parsed.success) return { error: "Invalid user" };
+
+  const target = await prisma.user.findUnique({ where: { id: parsed.data.userId } });
+  if (!target) return { error: "User not found" };
+  if (target.kycStatus !== "PENDING") {
+    return { error: "No pending KYC submission for this user" };
+  }
+
+  const newTier = target.kycIdType === "CAC" ? 3 : 2;
+
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: target.id },
+      data: { kycStatus: "APPROVED", kycTier: newTier, kycRejectionReason: null },
+    });
+    await logAdminAction(tx, {
+      adminId: admin.id,
+      action: "APPROVE_KYC",
+      targetType: "User",
+      targetId: target.id,
+      previousValue: { kycStatus: target.kycStatus, kycTier: target.kycTier },
+      newValue: { kycStatus: "APPROVED", kycTier: newTier },
+    });
+  });
+
+  revalidatePath("/dashboard/admin", "layout");
+  return { success: true };
+}
+
+const kycRejectSchema = z.object({
+  userId: z.string().min(1),
+  reason: z.string().min(3, "Add a short reason for the rejection"),
+});
+
+export async function rejectKycAction(
+  _prevState: KycReviewState,
+  formData: FormData
+): Promise<KycReviewState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+
+  const parsed = kycRejectSchema.safeParse({
+    userId: formData.get("userId"),
+    reason: formData.get("reason"),
+  });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+
+  const target = await prisma.user.findUnique({ where: { id: parsed.data.userId } });
+  if (!target) return { error: "User not found" };
+
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: target.id },
+      data: { kycStatus: "REJECTED", kycRejectionReason: parsed.data.reason },
+    });
+    await logAdminAction(tx, {
+      adminId: admin.id,
+      action: "REJECT_KYC",
+      targetType: "User",
+      targetId: target.id,
+      previousValue: { kycStatus: target.kycStatus },
+      newValue: { kycStatus: "REJECTED" },
+      notes: parsed.data.reason,
+    });
+  });
+
+  revalidatePath("/dashboard/admin", "layout");
+  return { success: true };
+}
+
+const setKycTierSchema = z.object({
+  userId: z.string().min(1),
+  kycTier: z.coerce.number().int().min(1).max(3),
+});
+
+/** Direct admin override of a seller's tier, independent of the submit/approve flow above. */
+export async function setSellerKycTierAction(
+  _prevState: UserActionState,
+  formData: FormData
+): Promise<UserActionState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+
+  const parsed = setKycTierSchema.safeParse({
+    userId: formData.get("userId"),
+    kycTier: formData.get("kycTier"),
+  });
+  if (!parsed.success) return { error: "Invalid input" };
+
+  const target = await prisma.user.findUnique({ where: { id: parsed.data.userId } });
+  if (!target) return { error: "User not found" };
+
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: target.id },
+      data: { kycTier: parsed.data.kycTier },
+    });
+    await logAdminAction(tx, {
+      adminId: admin.id,
+      action: "SET_KYC_TIER",
+      targetType: "User",
+      targetId: target.id,
+      previousValue: { kycTier: target.kycTier },
+      newValue: { kycTier: parsed.data.kycTier },
+    });
+  });
+
+  revalidatePath("/dashboard/admin", "layout");
+  return { success: true };
 }

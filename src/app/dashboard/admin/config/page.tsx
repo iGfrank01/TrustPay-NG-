@@ -17,6 +17,8 @@ export default async function AdminConfigPage() {
             minEscrowFeeKobo: config.minEscrowFeeKobo,
             maxEscrowFeeKobo: config.maxEscrowFeeKobo,
             minOrderAmountKobo: config.minOrderAmountKobo,
+            tier1MaxOrderNaira: config.tier1MaxOrderNaira,
+            tier2MaxOrderNaira: config.tier2MaxOrderNaira,
             maxOrderAmountNaira: config.maxOrderAmountNaira,
             minWithdrawalKobo: config.minWithdrawalKobo,
             autoReleaseHours: config.autoReleaseHours,
@@ -24,6 +26,8 @@ export default async function AdminConfigPage() {
             allowNewSignups: config.allowNewSignups,
             payoutsEnabled: config.payoutsEnabled,
             requireBankVerification: config.requireBankVerification,
+            allowDepositMode: config.allowDepositMode,
+            defaultDepositPercent: config.defaultDepositPercent,
             announcementBanner: config.announcementBanner,
           }}
         />

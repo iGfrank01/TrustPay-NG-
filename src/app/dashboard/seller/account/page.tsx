@@ -1,10 +1,13 @@
 import { redirect } from "next/navigation";
 import { getCurrentSeller } from "@/lib/session";
 import { logoutAction } from "@/app/actions/auth";
+import { getPlatformConfig } from "@/lib/config";
+import KycCard from "./KycCard";
 
 export default async function SellerAccountPage() {
   const seller = await getCurrentSeller();
   if (!seller) redirect("/login");
+  const config = await getPlatformConfig();
 
   return (
     <div className="mx-auto w-full max-w-md space-y-6">
@@ -43,6 +46,16 @@ export default async function SellerAccountPage() {
           </div>
         </dl>
       </section>
+
+      <KycCard
+        kycTier={seller.kycTier}
+        kycStatus={seller.kycStatus}
+        kycIdType={seller.kycIdType}
+        kycRejectionReason={seller.kycRejectionReason}
+        tier1Cap={config.tier1MaxOrderNaira}
+        tier2Cap={config.tier2MaxOrderNaira}
+        tier3Cap={config.maxOrderAmountNaira}
+      />
 
       <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-900/5">
         <h2 className="text-sm font-semibold text-slate-900">Security</h2>

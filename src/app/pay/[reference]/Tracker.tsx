@@ -13,6 +13,7 @@ import { SubmitButton } from "@/components/SubmitButton";
 import { WarningNotice } from "@/components/WarningNotice";
 import { ESCROW_STEPS, STATUS_LABEL } from "@/lib/status";
 import { waLink } from "@/lib/whatsapp";
+import { formatNaira, koboToNaira } from "@/lib/money";
 import { ReportProblemModal } from "./ReportProblemModal";
 import { OfficialReceipt } from "./OfficialReceipt";
 
@@ -65,6 +66,9 @@ export function Tracker({
   payout,
   receiptUrl,
   buyerAuthorizedAt,
+  paymentMode,
+  upfrontAmountKobo,
+  balanceOnDeliveryKobo,
 }: {
   reference: string;
   status: EscrowStatus;
@@ -83,6 +87,9 @@ export function Tracker({
   payout: string;
   receiptUrl: string;
   buyerAuthorizedAt: string | null;
+  paymentMode: string;
+  upfrontAmountKobo: number | null;
+  balanceOnDeliveryKobo: number | null;
 }) {
   const [state, formAction] = useActionState(
     confirmAndReleaseAction,
@@ -140,6 +147,24 @@ export function Tracker({
       <p className="text-center text-sm font-medium text-slate-700">
         {STATUS_LABEL[status]}
       </p>
+
+      {paymentMode === "DEPOSIT" &&
+        upfrontAmountKobo != null &&
+        balanceOnDeliveryKobo != null &&
+        status !== "COMPLETED" && (
+          <div className="rounded-xl bg-amber-50 p-3 text-sm ring-1 ring-amber-600/20">
+            <div className="flex justify-between text-amber-800">
+              <span>Paid into Escrow Upfront</span>
+              <span className="font-semibold">{formatNaira(koboToNaira(upfrontAmountKobo))}</span>
+            </div>
+            <div className="mt-1 flex justify-between text-amber-800">
+              <span>Balance Payable on Delivery</span>
+              <span className="font-semibold">
+                {formatNaira(koboToNaira(balanceOnDeliveryKobo))}
+              </span>
+            </div>
+          </div>
+        )}
 
       {status === "FUNDED" && (
         <div className="rounded-xl bg-slate-50 p-4 text-center ring-1 ring-slate-200">
@@ -291,6 +316,15 @@ export function Tracker({
             completedAt={completedAt}
             platformName={platformName}
             receiptUrl={receiptUrl}
+            paymentMode={paymentMode}
+            upfrontAmountFormatted={
+              upfrontAmountKobo != null ? formatNaira(koboToNaira(upfrontAmountKobo)) : undefined
+            }
+            balanceOnDeliveryFormatted={
+              balanceOnDeliveryKobo != null
+                ? formatNaira(koboToNaira(balanceOnDeliveryKobo))
+                : undefined
+            }
           />
         </div>
       )}

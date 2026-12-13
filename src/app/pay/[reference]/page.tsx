@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { formatNaira } from "@/lib/money";
+import { formatNaira, koboToNaira } from "@/lib/money";
 import { splitFee } from "@/lib/escrow";
 import { StatusBadge } from "@/components/StatusBadge";
 import { verifyPaymentOnRedirect } from "@/lib/verify-redirect";
@@ -51,7 +51,15 @@ export default async function PayPage({
   ]);
 
   const { sellerShare } = splitFee(transaction.escrowFee, transaction.feePayer);
-  const payout = transaction.itemAmount.add(transaction.deliveryFee).sub(sellerShare);
+  const isDeposit = transaction.paymentMode === "DEPOSIT";
+  const escrowedItemAmount = isDeposit
+    ? transaction.itemAmount.mul(transaction.depositPercent).div(100)
+    : transaction.itemAmount;
+  const payout = escrowedItemAmount.add(transaction.deliveryFee).sub(sellerShare);
+  const balanceOnDelivery =
+    transaction.balanceOnDeliveryKobo != null
+      ? koboToNaira(transaction.balanceOnDeliveryKobo)
+      : null;
 
   return (
     <div className="mx-auto w-full max-w-md pb-10">
@@ -75,6 +83,7 @@ export default async function PayPage({
               isVerifiedVendor={transaction.seller.isVerifiedVendor}
               completedCount={completedCount}
               disputeCount={disputeCount}
+              kycTier={transaction.seller.kycTier}
             />
           </div>
           <StatusBadge status={transaction.status} />
@@ -97,11 +106,23 @@ export default async function PayPage({
               {formatNaira(transaction.deliveryFee)}
             </dd>
           </div>
+          {isDeposit && (
+            <div className="flex justify-between text-amber-700">
+              <dt>Commitment deposit ({transaction.depositPercent}%)</dt>
+              <dd>{formatNaira(escrowedItemAmount)}</dd>
+            </div>
+          )}
           <div className="flex justify-between font-semibold text-slate-900">
-            <dt>You pay</dt>
+            <dt>{isDeposit ? "You pay now" : "You pay"}</dt>
             <dd>{formatNaira(transaction.totalPaid)}</dd>
           </div>
-          {!transaction.totalPaid.equals(totalDue) && (
+          {isDeposit && balanceOnDelivery !== null && (
+            <div className="flex justify-between font-semibold text-amber-700">
+              <dt>Balance payable to seller on delivery</dt>
+              <dd>{formatNaira(balanceOnDelivery)}</dd>
+            </div>
+          )}
+          {!isDeposit && !transaction.totalPaid.equals(totalDue) && (
             <p className="text-xs text-slate-400">
               Includes a share of the escrow protection fee.
             </p>
@@ -142,6 +163,9 @@ export default async function PayPage({
             payout={payout.toString()}
             receiptUrl={`${appOrigin}/pay/${transaction.reference}`}
             buyerAuthorizedAt={transaction.buyerAuthorizedAt?.toISOString() ?? null}
+            paymentMode={transaction.paymentMode}
+            upfrontAmountKobo={transaction.upfrontAmountKobo}
+            balanceOnDeliveryKobo={transaction.balanceOnDeliveryKobo}
           />
         )}
       </div>

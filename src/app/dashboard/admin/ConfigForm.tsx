@@ -15,6 +15,8 @@ export interface ConfigView {
   minEscrowFeeKobo: number;
   maxEscrowFeeKobo: number;
   minOrderAmountKobo: number;
+  tier1MaxOrderNaira: number;
+  tier2MaxOrderNaira: number;
   maxOrderAmountNaira: number;
   minWithdrawalKobo: number;
   autoReleaseHours: number;
@@ -22,6 +24,8 @@ export interface ConfigView {
   allowNewSignups: boolean;
   payoutsEnabled: boolean;
   requireBankVerification: boolean;
+  allowDepositMode: boolean;
+  defaultDepositPercent: number;
   announcementBanner: string | null;
 }
 
@@ -121,16 +125,31 @@ export function ConfigForm({ config }: { config: ConfigView }) {
           defaultValue={config.minOrderAmountKobo}
         />
         <Field
-          label="Max order amount (₦)"
-          name="maxOrderAmountNaira"
-          type="number"
-          defaultValue={config.maxOrderAmountNaira}
-        />
-        <Field
           label="Minimum withdrawal (kobo)"
           name="minWithdrawalKobo"
           type="number"
           defaultValue={config.minWithdrawalKobo}
+        />
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-3">
+        <Field
+          label="Tier 1 max order (₦)"
+          name="tier1MaxOrderNaira"
+          type="number"
+          defaultValue={config.tier1MaxOrderNaira}
+        />
+        <Field
+          label="Tier 2 max order (₦)"
+          name="tier2MaxOrderNaira"
+          type="number"
+          defaultValue={config.tier2MaxOrderNaira}
+        />
+        <Field
+          label="Tier 3 / max order amount (₦)"
+          name="maxOrderAmountNaira"
+          type="number"
+          defaultValue={config.maxOrderAmountNaira}
         />
       </div>
 
@@ -156,6 +175,20 @@ export function ConfigForm({ config }: { config: ConfigView }) {
           label="Require bank verification"
           name="requireBankVerification"
           defaultChecked={config.requireBankVerification}
+        />
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Toggle
+          label="Allow Commitment Deposit mode"
+          name="allowDepositMode"
+          defaultChecked={config.allowDepositMode}
+        />
+        <Field
+          label="Default deposit %"
+          name="defaultDepositPercent"
+          type="number"
+          defaultValue={config.defaultDepositPercent}
         />
       </div>
 
