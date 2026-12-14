@@ -93,14 +93,21 @@ export default async function PayPage({
   // rendered, as a short-lived signed link. Skip this entirely for a visitor
   // who can't view the full order — no point minting signed URLs for
   // evidence that will never be rendered to them.
-  const [signedDispatchProofUrl, signedDisputeEvidenceUrls, signedMessageEvidenceUrls] =
-    canViewFullOrder
-      ? await Promise.all([
-          getSignedProofUrl(transaction.dispatchProofUrl),
-          getSignedProofUrls(transaction.dispute?.evidenceUrls ?? []),
-          getSignedProofUrls(transaction.dispute?.messages.map((m) => m.evidenceUrl) ?? []),
-        ])
-      : [null, [], []];
+  const [
+    signedDispatchProofUrl,
+    signedDispatchProofUrls,
+    signedDispatchVideoUrl,
+    signedDisputeEvidenceUrls,
+    signedMessageEvidenceUrls,
+  ] = canViewFullOrder
+    ? await Promise.all([
+        getSignedProofUrl(transaction.dispatchProofUrl),
+        getSignedProofUrls(transaction.dispatchProofUrls),
+        getSignedProofUrl(transaction.dispatchVideoUrl),
+        getSignedProofUrls(transaction.dispute?.evidenceUrls ?? []),
+        getSignedProofUrls(transaction.dispute?.messages.map((m) => m.evidenceUrl) ?? []),
+      ])
+    : [null, [], null, [], []];
   const disputeView = canViewFullOrder && transaction.dispute
     ? {
         reasonLabel:
@@ -272,6 +279,8 @@ export default async function PayPage({
                 : null
             }
             dispatchProofUrl={signedDispatchProofUrl}
+            dispatchProofUrls={signedDispatchProofUrls.filter((u): u is string => u !== null)}
+            dispatchVideoUrl={signedDispatchVideoUrl}
             platformName={config.platformName}
             dispute={disputeView}
           />

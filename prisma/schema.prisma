@@ -173,7 +173,9 @@ model EscrowTransaction {
   deliveryOtpHash       String? // sha256 of the 4-digit code, set on funding; compared with timingSafeEqual — never store the code itself
   deliveryOtpEncrypted  String? // AES-256-GCM ciphertext of the same code, decryptable server-side only, so the buyer/seller UI can keep redisplaying it
   deliveryOtpAttempts   Int          @default(0) // wrong tries against deliveryOtpHash; hits 5 -> hash voided, a fresh code is required
-  dispatchProofUrl      String?
+  dispatchProofUrl      String? // legacy single-photo field, still populated (first photo) for old code paths
+  dispatchProofUrls     String[]     @default([]) // up to 5 dispatch photos
+  dispatchVideoUrl      String?
   buyerName             String? // filled at Flow B (checkout), unset while still a bare link
   deliveryAddress       String?
   buyerPhone            String?

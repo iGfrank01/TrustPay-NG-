@@ -27,6 +27,8 @@ export function SellerOrderActions({
   buyerAuthorizedAt,
   deliveryOtp,
   dispatchProofUrl,
+  dispatchProofUrls,
+  dispatchVideoUrl,
   platformName,
   dispute,
 }: {
@@ -39,6 +41,8 @@ export function SellerOrderActions({
   buyerAuthorizedAt: string | null;
   deliveryOtp: string | null;
   dispatchProofUrl: string | null;
+  dispatchProofUrls: string[];
+  dispatchVideoUrl: string | null;
   platformName: string;
   dispute: {
     reasonLabel: string;
@@ -62,6 +66,38 @@ export function SellerOrderActions({
         `Hi${buyerName ? ` ${buyerName}` : ""}, checking in on your order "${title}" (${reference}) via ${platformName}.`
       )
     : null;
+
+  const proofUrls = dispatchProofUrls.length > 0
+    ? dispatchProofUrls
+    : dispatchProofUrl
+      ? [dispatchProofUrl]
+      : [];
+
+  const dispatchProofLinks = (proofUrls.length > 0 || dispatchVideoUrl) && (
+    <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
+      {proofUrls.map((url, i) => (
+        <a
+          key={url}
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+          className="text-xs text-slate-500 underline"
+        >
+          {proofUrls.length > 1 ? `Photo ${i + 1}` : "View Dispatch Proof"}
+        </a>
+      ))}
+      {dispatchVideoUrl && (
+        <a
+          href={dispatchVideoUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="text-xs text-slate-500 underline"
+        >
+          View Video
+        </a>
+      )}
+    </div>
+  );
 
   return (
     <div className="space-y-3">
@@ -133,16 +169,7 @@ export function SellerOrderActions({
               </p>
             </>
           )}
-          {dispatchProofUrl && (
-            <a
-              href={dispatchProofUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="block text-center text-xs text-slate-500 underline"
-            >
-              View Dispatch Proof
-            </a>
-          )}
+          {dispatchProofLinks}
         </div>
       )}
 
@@ -152,16 +179,7 @@ export function SellerOrderActions({
             Buyer has the delivery code. Funds release automatically once
             they confirm, or the inspection window expires.
           </p>
-          {dispatchProofUrl && (
-            <a
-              href={dispatchProofUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="block text-center text-xs text-slate-500 underline"
-            >
-              View Dispatch Proof
-            </a>
-          )}
+          {dispatchProofLinks}
         </div>
       )}
 

@@ -144,7 +144,7 @@ async function saveFile(
   return displayFilename;
 }
 
-/** Flow C: seller's dispatch-proof photo/video. */
+/** Flow C: seller's dispatch-proof photo/video (single file). */
 export function saveDispatchProof(
   file: File,
   reference: string,
@@ -155,6 +155,24 @@ export function saveDispatchProof(
     transactionId,
     uploaderRole: "SELLER",
   });
+}
+
+/** Flow C: up to a handful of dispatch-proof photos. Sequential, not
+ *  parallel, so a near-duplicate submitted in the same batch is still
+ *  caught against the one just before it (same reasoning as
+ *  saveDisputeEvidence below). A rejected photo throws immediately —
+ *  the caller shows the reason and nothing partial is saved. */
+export async function saveDispatchProofs(
+  files: File[],
+  reference: string,
+  transactionId: string
+): Promise<string[]> {
+  const nonEmpty = files.filter((f) => f.size > 0);
+  const results: string[] = [];
+  for (const file of nonEmpty) {
+    results.push(await saveDispatchProof(file, reference, transactionId));
+  }
+  return results;
 }
 
 /** Flow C (1-tap handshake): buyer's photo of the item they received. */

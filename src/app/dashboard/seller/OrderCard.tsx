@@ -23,6 +23,8 @@ export interface OrderCardData {
   deliveryFee: string;
   totalPaid: string;
   dispatchProofUrl: string | null;
+  dispatchProofUrls: string[];
+  dispatchVideoUrl: string | null;
   createdAt: string;
   deliveredAt: string | null;
   completedAt: string | null;
@@ -136,15 +138,37 @@ export function OrderCard({
               Enter Buyer OTP / Complete Handover
             </Link>
           )}
-          <div className="flex items-center justify-center gap-3 text-xs">
-            {order.dispatchProofUrl && (
+          <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs">
+            {order.dispatchProofUrls.length > 0
+              ? order.dispatchProofUrls.map((url, i) => (
+                  <a
+                    key={url}
+                    href={url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-slate-500 underline"
+                  >
+                    Photo {i + 1}
+                  </a>
+                ))
+              : order.dispatchProofUrl && (
+                  <a
+                    href={order.dispatchProofUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-slate-500 underline"
+                  >
+                    View Dispatch Proof
+                  </a>
+                )}
+            {order.dispatchVideoUrl && (
               <a
-                href={order.dispatchProofUrl}
+                href={order.dispatchVideoUrl}
                 target="_blank"
                 rel="noreferrer"
                 className="text-slate-500 underline"
               >
-                View Dispatch Proof
+                View Video
               </a>
             )}
             {order.buyerPhone && (

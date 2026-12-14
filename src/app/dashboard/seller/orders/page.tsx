@@ -30,11 +30,14 @@ export default async function SellerOrdersPage() {
       const { sellerShare } = splitFee(order.escrowFee, order.feePayer);
       const payout = order.itemAmount.add(order.deliveryFee).sub(sellerShare);
 
-      const [dispatchProofUrl, evidenceUrls, messageEvidenceUrls] = await Promise.all([
-        getSignedProofUrl(order.dispatchProofUrl),
-        getSignedProofUrls(order.dispute?.evidenceUrls ?? []),
-        getSignedProofUrls(order.dispute?.messages.map((m) => m.evidenceUrl) ?? []),
-      ]);
+      const [dispatchProofUrl, dispatchProofUrls, dispatchVideoUrl, evidenceUrls, messageEvidenceUrls] =
+        await Promise.all([
+          getSignedProofUrl(order.dispatchProofUrl),
+          getSignedProofUrls(order.dispatchProofUrls),
+          getSignedProofUrl(order.dispatchVideoUrl),
+          getSignedProofUrls(order.dispute?.evidenceUrls ?? []),
+          getSignedProofUrls(order.dispute?.messages.map((m) => m.evidenceUrl) ?? []),
+        ]);
 
       return {
         reference: order.reference,
@@ -47,6 +50,8 @@ export default async function SellerOrdersPage() {
         deliveryFee: order.deliveryFee.toString(),
         totalPaid: order.totalPaid.toString(),
         dispatchProofUrl,
+        dispatchProofUrls: dispatchProofUrls.filter((u): u is string => u !== null),
+        dispatchVideoUrl,
         createdAt: order.createdAt.toISOString(),
         deliveredAt: order.deliveredAt?.toISOString() ?? null,
         completedAt: order.completedAt?.toISOString() ?? null,

@@ -58,17 +58,24 @@ export async function markFunded(
 }
 
 /** Flow C (part 1): seller ships -> DISPATCHED, proof attached. */
+export interface DispatchProof {
+  /** First photo — kept for code paths still reading the single legacy field. */
+  dispatchProofUrl: string;
+  dispatchProofUrls: string[];
+  dispatchVideoUrl: string | null;
+}
+
 export async function markDispatched(
   tx: Prisma.TransactionClient,
   transaction: EscrowTransaction,
-  dispatchProofUrl: string
+  proof: DispatchProof
 ): Promise<EscrowTransaction> {
   if (transaction.status !== "FUNDED") {
     throw new EscrowFlowError(`Cannot mark dispatched from status ${transaction.status}`);
   }
 
   const dispatchedAt = new Date();
-  const data = { status: "DISPATCHED" as const, dispatchedAt, dispatchProofUrl };
+  const data = { status: "DISPATCHED" as const, dispatchedAt, ...proof };
 
   const guard = await tx.escrowTransaction.updateMany({
     where: { id: transaction.id, status: "FUNDED" },

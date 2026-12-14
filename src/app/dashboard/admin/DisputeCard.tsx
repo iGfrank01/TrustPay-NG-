@@ -58,7 +58,8 @@ interface DisputeCardProps {
   itemAmount: string;
   deliveryFee: string;
   sellerName: string;
-  dispatchProof: { url: string; meta: EvidenceMetaView | null } | null;
+  dispatchProofs: { url: string; meta: EvidenceMetaView | null }[];
+  dispatchVideoUrl: string | null;
   buyerBankName: string | null;
   buyerAccountNumber: string | null;
   buyerAccountName: string | null;
@@ -75,7 +76,8 @@ export function DisputeCard({
   itemAmount,
   deliveryFee,
   sellerName,
-  dispatchProof,
+  dispatchProofs,
+  dispatchVideoUrl,
   buyerBankName,
   buyerAccountNumber,
   buyerAccountName,
@@ -123,20 +125,34 @@ export function DisputeCard({
           <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
             Seller&apos;s dispatch proof
           </p>
-          {dispatchProof ? (
-            <>
-              <a
-                href={dispatchProof.url}
-                target="_blank"
-                rel="noreferrer"
-                className="mt-1 block text-sm text-brand underline"
-              >
-                View dispatch proof
-              </a>
-              <EvidenceMeta meta={dispatchProof.meta} />
-            </>
+          {dispatchProofs.length > 0 ? (
+            <ul className="mt-1 space-y-2">
+              {dispatchProofs.map((item, i) => (
+                <li key={item.url}>
+                  <a
+                    href={item.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-sm text-brand underline"
+                  >
+                    {dispatchProofs.length > 1 ? `Photo ${i + 1}` : "View dispatch proof"}
+                  </a>
+                  <EvidenceMeta meta={item.meta} />
+                </li>
+              ))}
+            </ul>
           ) : (
             <p className="mt-1 text-sm text-slate-400">None attached</p>
+          )}
+          {dispatchVideoUrl && (
+            <a
+              href={dispatchVideoUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-1 block text-sm text-brand underline"
+            >
+              View dispatch video
+            </a>
           )}
         </div>
         <div>

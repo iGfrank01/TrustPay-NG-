@@ -136,7 +136,9 @@ export default async function AdminOverviewPage() {
     fundedOrLaterCount > 0 ? (disputesEverRaised / fundedOrLaterCount) * 100 : 0;
 
   const allEvidencePaths = disputedOrdersRaw.flatMap((o) =>
-    [o.dispatchProofUrl, ...o.dispute!.evidenceUrls].filter((p): p is string => Boolean(p))
+    [o.dispatchProofUrl, ...o.dispatchProofUrls, ...o.dispute!.evidenceUrls].filter(
+      (p): p is string => Boolean(p)
+    )
   );
   const evidenceMetaRows = allEvidencePaths.length
     ? await prisma.uploadedEvidence.findMany({
@@ -161,19 +163,30 @@ export default async function AdminOverviewPage() {
 
   const disputedOrders = await Promise.all(
     disputedOrdersRaw.map(async (order) => {
-      const [dispatchProofUrl, evidenceUrls] = await Promise.all([
+      const [dispatchProofUrl, dispatchProofUrls, dispatchVideoUrl, evidenceUrls] = await Promise.all([
         getSignedProofUrl(order.dispatchProofUrl),
+        getSignedProofUrls(order.dispatchProofUrls),
+        getSignedProofUrl(order.dispatchVideoUrl),
         getSignedProofUrls(order.dispute!.evidenceUrls),
       ]);
+      const dispatchProofs =
+        order.dispatchProofUrls.length > 0
+          ? dispatchProofUrls
+              .map((url, i) =>
+                url ? { url, meta: toMetaView(order.dispatchProofUrls[i]) } : null
+              )
+              .filter((e): e is { url: string; meta: ReturnType<typeof toMetaView> } => e !== null)
+          : dispatchProofUrl
+            ? [{ url: dispatchProofUrl, meta: toMetaView(order.dispatchProofUrl) }]
+            : [];
       return {
         reference: order.reference,
         title: order.title,
         itemAmount: order.itemAmount.toString(),
         deliveryFee: order.deliveryFee.toString(),
         sellerName: order.seller.businessName || order.seller.fullName,
-        dispatchProof: dispatchProofUrl
-          ? { url: dispatchProofUrl, meta: toMetaView(order.dispatchProofUrl) }
-          : null,
+        dispatchProofs,
+        dispatchVideoUrl,
         buyerBankName: order.buyerBankName,
         buyerAccountNumber: order.buyerAccountNumber,
         buyerAccountName: order.buyerAccountName,

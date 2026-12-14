@@ -10,7 +10,7 @@ import { calculateFees, splitFee, getSellerOrderCap } from "@/lib/escrow";
 import { generateReference } from "@/lib/reference";
 import { nairaToKobo, koboToNaira, formatNaira } from "@/lib/money";
 import { getPlatformConfig, resolveSellerFeePercent } from "@/lib/config";
-import { saveDispatchProof, saveDisputeEvidence, saveBuyerReceiptProof } from "@/lib/upload";
+import { saveDispatchProof, saveDispatchProofs, saveDisputeEvidence, saveBuyerReceiptProof } from "@/lib/upload";
 import { getAppOrigin } from "@/lib/url";
 import { hashPassword, verifyPassword } from "@/lib/password";
 import { generateWithdrawalOtp } from "@/lib/otp";
@@ -447,6 +447,8 @@ export interface DispatchState {
   error?: string;
 }
 
+const MAX_DISPATCH_PHOTOS = 5;
+
 export async function markDispatchedAction(
   _prevState: DispatchState,
   formData: FormData
@@ -455,14 +457,21 @@ export async function markDispatchedAction(
   if (!seller) return { error: "Please sign in as a seller" };
 
   const reference = formData.get("reference");
-  const file = formData.get("proof");
+  const photoFiles = formData
+    .getAll("photos")
+    .filter((f): f is File => f instanceof File && f.size > 0);
+  const videoRaw = formData.get("video");
+  const videoFile = videoRaw instanceof File && videoRaw.size > 0 ? videoRaw : null;
 
   const DISPATCH_PROOF_REQUIRED_ERROR =
-    "Dispatch proof is required. Please upload a photo of the packaged item, rider, or courier waybill before marking as dispatched.";
+    "Dispatch proof is required. Please upload at least one photo of the packaged item, rider, or courier waybill before marking as dispatched.";
 
   if (typeof reference !== "string") return { error: "Missing order reference" };
-  if (!(file instanceof File) || file.size === 0) {
+  if (photoFiles.length === 0) {
     return { error: DISPATCH_PROOF_REQUIRED_ERROR };
+  }
+  if (photoFiles.length > MAX_DISPATCH_PHOTOS) {
+    return { error: `Please upload at most ${MAX_DISPATCH_PHOTOS} photos.` };
   }
 
   const transaction = await prisma.escrowTransaction.findUnique({
@@ -474,19 +483,27 @@ export async function markDispatchedAction(
     return { error: `Cannot dispatch an order with status ${transaction.status}` };
   }
 
-  let dispatchProofUrl: string;
+  let dispatchProofUrls: string[];
+  let dispatchVideoUrl: string | null = null;
   try {
-    dispatchProofUrl = await saveDispatchProof(file, reference, transaction.id);
+    dispatchProofUrls = await saveDispatchProofs(photoFiles, reference, transaction.id);
+    if (videoFile) {
+      dispatchVideoUrl = await saveDispatchProof(videoFile, reference, transaction.id);
+    }
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Upload failed" };
   }
-  if (!dispatchProofUrl) {
+  if (dispatchProofUrls.length === 0) {
     return { error: DISPATCH_PROOF_REQUIRED_ERROR };
   }
 
   try {
     await prisma.$transaction((tx) =>
-      markDispatched(tx, transaction, dispatchProofUrl)
+      markDispatched(tx, transaction, {
+        dispatchProofUrl: dispatchProofUrls[0],
+        dispatchProofUrls,
+        dispatchVideoUrl,
+      })
     );
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Could not mark as dispatched" };
