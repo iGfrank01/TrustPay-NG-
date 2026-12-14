@@ -13,6 +13,7 @@ import { normalizeNigerianPhone } from "@/lib/phone";
 import { generateWithdrawalOtp } from "@/lib/otp";
 import { koboToNaira } from "@/lib/money";
 import { MAX_OTP_ATTEMPTS, hashSecret } from "@/lib/secretCodec";
+import { logAdminAction } from "@/lib/audit";
 import {
   checkRateLimit,
   clearRateLimit,
@@ -383,8 +384,11 @@ export async function requestPasswordResetAction(
   const user = await prisma.user.findUnique({ where: { email: parsed.data.email } });
 
   // Never reveal whether an account exists for this email — same success
-  // message either way, just without a token to show in dev mode.
-  if (!user || user.role !== "SELLER") {
+  // message either way, just without a token to show in dev mode. Admins
+  // are allowed through this same flow (resetPasswordAction below routes
+  // an MFA-enabled admin to /admin/mfa/verify afterward, same as a normal
+  // password login, so this can never itself be an MFA bypass).
+  if (!user || (user.role !== "SELLER" && user.role !== "ADMIN")) {
     return { success: true };
   }
 
@@ -457,7 +461,23 @@ export async function resetPasswordAction(
     // account was compromised, this is the moment that must lock the
     // attacker's existing session out, not just block new logins.
     await bumpSessionVersion(tx, user.id);
+    if (user.role === "ADMIN") {
+      await logAdminAction(tx, {
+        adminId: user.id,
+        action: "PASSWORD_RESET_VIA_EMAIL_LINK",
+        targetType: "User",
+        targetId: user.id,
+      });
+    }
   });
+
+  // An MFA-enabled admin must still clear the TOTP/recovery-code check
+  // after a password reset — otherwise email-based reset would be a
+  // straight bypass of the second factor it's meant to sit alongside.
+  if (user.role === "ADMIN" && user.mfaEnabled) {
+    await createPendingMfaSession(user.id);
+    redirect("/admin/mfa/verify");
+  }
 
   await createSession(user.id);
   redirect(user.role === "ADMIN" ? "/dashboard/admin" : "/dashboard/seller");

@@ -18,8 +18,14 @@ export default async function AdminLoginPage() {
           <AdminLoginForm />
         </div>
         <Link
+          href="/forgot-password"
+          className="mt-4 block text-center text-xs text-slate-500 underline"
+        >
+          Forgot password?
+        </Link>
+        <Link
           href="/admin/setup"
-          className="mt-4 block text-center text-xs text-slate-400 underline"
+          className="mt-2 block text-center text-xs text-slate-400 underline"
         >
           No admin account yet? Set one up
         </Link>
