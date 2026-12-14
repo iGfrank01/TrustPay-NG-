@@ -20,6 +20,17 @@ const nextConfig: NextConfig = {
   async headers() {
     return [{ source: "/:path*", headers: SECURITY_HEADERS }];
   },
+  experimental: {
+    serverActions: {
+      // Next.js caps a Server Action's request body at 1MB by default — a
+      // live camera photo (dispatch proof, buyer receipt, dispute evidence,
+      // KYC docs all go through this) routinely exceeds that, so uploads
+      // were being silently rejected by the framework before our own
+      // 15MB-aware validation in src/lib/upload.ts ever ran. A little
+      // headroom above that 15MB ceiling covers multipart overhead.
+      bodySizeLimit: "20mb",
+    },
+  },
 };
 
 export default nextConfig;
