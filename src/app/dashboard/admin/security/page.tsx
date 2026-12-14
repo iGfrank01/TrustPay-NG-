@@ -4,7 +4,12 @@ import { prisma } from "@/lib/prisma";
 import { startMfaEnrollmentAction } from "@/app/actions/mfa";
 import { effectiveAdminRole } from "@/lib/adminRoles";
 import { EnrollForm } from "./EnrollForm";
-import { DisableMfaForm, RegenerateCodesForm, ResetOtherAdminMfaForm } from "./ManageForms";
+import {
+  DisableMfaForm,
+  RegenerateCodesForm,
+  ResetOtherAdminMfaForm,
+  SetAdminRoleForm,
+} from "./ManageForms";
 
 export default async function AdminSecurityPage() {
   const admin = await getCurrentAdmin();
@@ -13,8 +18,8 @@ export default async function AdminSecurityPage() {
   const isSuperAdmin = effectiveAdminRole(admin) === "SUPER_ADMIN";
   const otherAdmins = isSuperAdmin
     ? await prisma.user.findMany({
-        where: { role: "ADMIN", id: { not: admin.id }, mfaEnabled: true },
-        select: { id: true, email: true, fullName: true },
+        where: { role: "ADMIN", id: { not: admin.id } },
+        select: { id: true, email: true, fullName: true, adminRole: true, mfaEnabled: true },
         orderBy: { email: "asc" },
       })
     : [];
@@ -47,6 +52,29 @@ export default async function AdminSecurityPage() {
 
       {isSuperAdmin && (
         <div className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-900/5">
+          <h2 className="text-sm font-semibold text-slate-900">Admin roles</h2>
+          <p className="mt-1 text-xs text-slate-500">
+            Assigns each admin&apos;s least-privilege sub-role. A new admin with no role set is
+            treated as Super Admin by default — set this explicitly for every account.
+          </p>
+          <div className="mt-3 divide-y divide-slate-100">
+            {otherAdmins.length === 0 && (
+              <p className="py-2 text-xs text-slate-400">No other admin accounts yet.</p>
+            )}
+            {otherAdmins.map((other) => (
+              <SetAdminRoleForm
+                key={other.id}
+                userId={other.id}
+                label={`${other.fullName} · ${other.email}`}
+                currentRole={other.adminRole ?? "SUPER_ADMIN"}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {isSuperAdmin && (
+        <div className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-900/5">
           <h2 className="text-sm font-semibold text-slate-900">
             Reset another admin&apos;s two-factor authentication
           </h2>
@@ -55,16 +83,18 @@ export default async function AdminSecurityPage() {
             codes. They will need to re-enroll from scratch afterward.
           </p>
           <div className="mt-3 divide-y divide-slate-100">
-            {otherAdmins.length === 0 && (
+            {otherAdmins.filter((o) => o.mfaEnabled).length === 0 && (
               <p className="py-2 text-xs text-slate-400">No other admin has MFA enabled yet.</p>
             )}
-            {otherAdmins.map((other) => (
-              <ResetOtherAdminMfaForm
-                key={other.id}
-                userId={other.id}
-                label={`${other.fullName} · ${other.email}`}
-              />
-            ))}
+            {otherAdmins
+              .filter((o) => o.mfaEnabled)
+              .map((other) => (
+                <ResetOtherAdminMfaForm
+                  key={other.id}
+                  userId={other.id}
+                  label={`${other.fullName} · ${other.email}`}
+                />
+              ))}
           </div>
         </div>
       )}

@@ -1,12 +1,21 @@
 "use client";
 
 import { useActionState } from "react";
+import type { AdminRole } from "@prisma/client";
 import {
   disableMfaAction,
   regenerateRecoveryCodesAction,
   resetAdminMfaAction,
 } from "@/app/actions/mfa";
+import { setAdminRoleAction, type UserActionState } from "@/app/actions/admin";
 import { SubmitButton } from "@/components/SubmitButton";
+
+const ADMIN_ROLE_OPTIONS: { value: AdminRole; label: string }[] = [
+  { value: "SUPER_ADMIN", label: "Super Admin — full access" },
+  { value: "FINANCE_ADMIN", label: "Finance Admin — payouts, refunds, disputes" },
+  { value: "COMPLIANCE_ADMIN", label: "Compliance Admin — disputes, KYC, suspensions" },
+  { value: "SUPPORT_ADMIN", label: "Support Admin — suspend/verify only" },
+];
 
 export function RegenerateCodesForm() {
   const [state, formAction] = useActionState(regenerateRecoveryCodesAction, {});
@@ -85,6 +94,45 @@ export function DisableMfaForm() {
         Disable two-factor authentication
       </SubmitButton>
       {state.error && <p className="text-xs text-rose-600">{state.error}</p>}
+    </form>
+  );
+}
+
+export function SetAdminRoleForm({
+  userId,
+  label,
+  currentRole,
+}: {
+  userId: string;
+  label: string;
+  currentRole: AdminRole;
+}) {
+  const initialState: UserActionState = {};
+  const [state, formAction] = useActionState(setAdminRoleAction, initialState);
+
+  return (
+    <form action={formAction} className="flex flex-wrap items-center gap-2 py-2">
+      <input type="hidden" name="userId" value={userId} />
+      <span className="min-w-0 flex-1 truncate text-xs text-slate-600">{label}</span>
+      <select
+        name="adminRole"
+        defaultValue={currentRole}
+        className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
+      >
+        {ADMIN_ROLE_OPTIONS.map((opt) => (
+          <option key={opt.value} value={opt.value}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
+      <SubmitButton
+        pendingText="Saving…"
+        className="shrink-0 bg-slate-700 text-xs text-white hover:bg-slate-800"
+      >
+        Save role
+      </SubmitButton>
+      {state.success && <span className="w-full text-xs font-medium text-emerald-600">Role updated</span>}
+      {state.error && <p className="w-full text-xs text-rose-600">{state.error}</p>}
     </form>
   );
 }

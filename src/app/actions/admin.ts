@@ -26,7 +26,7 @@ import {
   isDuplicateRefundReference,
   resolveUnclearRefund,
 } from "@/lib/refund";
-import { assertAdminCan } from "@/lib/adminRoles";
+import { assertAdminCan, effectiveAdminRole } from "@/lib/adminRoles";
 import {
   amountRequiresDualApproval,
   initiateFinancialApproval,
@@ -617,6 +617,77 @@ export async function verifyVendorAction(
   });
 
   revalidatePath("/dashboard/admin", "layout");
+  return { success: true };
+}
+
+const setAdminRoleSchema = z.object({
+  userId: z.string().min(1),
+  adminRole: z.enum(["SUPER_ADMIN", "FINANCE_ADMIN", "SUPPORT_ADMIN", "COMPLIANCE_ADMIN"]),
+});
+
+/** Explicitly assigns a least-privilege sub-role to another admin account.
+ *  SUPER_ADMIN-only. Self-targeting is blocked (use a different super admin
+ *  to change your own role, so one admin can never lock themselves out by
+ *  accident), and demoting the last effective SUPER_ADMIN is blocked so the
+ *  platform can never end up with zero super admins. */
+export async function setAdminRoleAction(
+  _prevState: UserActionState,
+  formData: FormData
+): Promise<UserActionState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "SET_ADMIN_ROLE");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
+
+  const parsed = setAdminRoleSchema.safeParse({
+    userId: formData.get("userId"),
+    adminRole: formData.get("adminRole"),
+  });
+  if (!parsed.success) return { error: "Invalid role selection" };
+
+  if (parsed.data.userId === admin.id) {
+    return { error: "Ask another super admin to change your own role" };
+  }
+
+  const target = await prisma.user.findUnique({ where: { id: parsed.data.userId } });
+  if (!target || target.role !== "ADMIN") return { error: "Admin not found" };
+
+  const previousRole = effectiveAdminRole(target);
+  const nextRole = parsed.data.adminRole;
+
+  if (previousRole === "SUPER_ADMIN" && nextRole !== "SUPER_ADMIN") {
+    const otherSuperAdmins = await prisma.user.count({
+      where: {
+        role: "ADMIN",
+        id: { not: target.id },
+        OR: [{ adminRole: "SUPER_ADMIN" }, { adminRole: null }],
+      },
+    });
+    if (otherSuperAdmins === 0) {
+      return { error: "Cannot remove the last super admin — assign another super admin first" };
+    }
+  }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: target.id },
+      data: { adminRole: nextRole },
+    });
+    await logAdminAction(tx, {
+      adminId: admin.id,
+      action: "ADMIN_ROLE_SET",
+      targetType: "User",
+      targetId: target.id,
+      previousValue: { adminRole: target.adminRole },
+      newValue: { adminRole: nextRole },
+      notes: `${target.email} role changed from ${previousRole} to ${nextRole}`,
+    });
+  });
+
+  revalidatePath("/dashboard/admin/security");
   return { success: true };
 }
 

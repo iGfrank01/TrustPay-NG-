@@ -24,7 +24,8 @@ export type SensitiveAdminAction =
   | "APPROVE_KYC"
   | "EDIT_PLATFORM_CONFIG"
   | "APPROVE_FINANCIAL_APPROVAL"
-  | "RESET_USER_PASSWORD";
+  | "RESET_USER_PASSWORD"
+  | "SET_ADMIN_ROLE";
 
 /**
  * Server-side authorization matrix. Checked in every sensitive server
@@ -45,6 +46,7 @@ const PERMISSIONS: Record<AdminRole, Set<SensitiveAdminAction>> = {
     "EDIT_PLATFORM_CONFIG",
     "APPROVE_FINANCIAL_APPROVAL",
     "RESET_USER_PASSWORD",
+    "SET_ADMIN_ROLE",
   ]),
   FINANCE_ADMIN: new Set([
     "FORCE_RELEASE",
