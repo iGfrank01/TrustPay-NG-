@@ -54,13 +54,21 @@ export default async function AdminOverviewPage() {
         orderBy: { paidAt: "desc" },
         take: 50,
       }),
+      // PENDING_MANUAL: Paystack rejected the refund call outright.
+      // REFUND_PENDING / REFUND_SUBMITTED: a refund was decided and is
+      // waiting on (or never got) a confirmed outcome from Paystack. All
+      // three need an admin's eyes — none should sit invisible just because
+      // they aren't the original "manual" rejection case.
       prisma.escrowTransaction.findMany({
-        where: { refundStatus: "PENDING_MANUAL" },
+        where: { refundStatus: { in: ["PENDING_MANUAL", "REFUND_PENDING", "REFUND_SUBMITTED"] } },
         orderBy: { updatedAt: "asc" },
       }),
+      // PAID: an admin manually confirmed settlement. REFUND_SUCCESS:
+      // Paystack itself confirmed the refund processed — both are "done",
+      // just confirmed by a different party.
       prisma.escrowTransaction.findMany({
-        where: { refundStatus: "PAID" },
-        orderBy: { refundPaidAt: "desc" },
+        where: { refundStatus: { in: ["PAID", "REFUND_SUCCESS"] } },
+        orderBy: { updatedAt: "desc" },
         take: 50,
       }),
       prisma.user.count({ where: { role: "SELLER" } }),
@@ -175,6 +183,7 @@ export default async function AdminOverviewPage() {
     accountNumber: t.buyerAccountNumber,
     accountName: t.buyerAccountName,
     createdAt: t.updatedAt.toISOString(),
+    refundStatus: t.refundStatus,
   }));
 
   const paidRefundsSerialized = paidRefunds.map((t) => ({
@@ -187,6 +196,7 @@ export default async function AdminOverviewPage() {
     accountName: t.buyerAccountName,
     createdAt: t.updatedAt.toISOString(),
     paidAt: t.refundPaidAt?.toISOString() ?? null,
+    refundStatus: t.refundStatus,
   }));
 
   return (

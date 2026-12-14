@@ -10,6 +10,14 @@ import { formatNaira } from "@/lib/money";
 
 const initialState: MarkRefundPaidState = {};
 
+const REFUND_STATUS_LABEL: Record<string, string> = {
+  PENDING_MANUAL: "Needs manual payout",
+  REFUND_PENDING: "Decided — awaiting Paystack",
+  REFUND_SUBMITTED: "Submitted — unconfirmed",
+  REFUND_SUCCESS: "Confirmed by Paystack",
+  PAID: "Manually confirmed paid",
+};
+
 interface RefundRequestCardProps {
   reference: string;
   title: string;
@@ -20,6 +28,7 @@ interface RefundRequestCardProps {
   accountName: string | null;
   createdAt: string;
   paidAt?: string | null; // when set, renders as read-only history instead of a Mark Refund Paid action
+  refundStatus?: string | null;
 }
 
 export function RefundRequestCard({
@@ -32,17 +41,24 @@ export function RefundRequestCard({
   accountName,
   createdAt,
   paidAt,
+  refundStatus,
 }: RefundRequestCardProps) {
   const [state, action] = useActionState(markRefundPaidAction, initialState);
 
-  if (state.success || paidAt) {
+  // REFUND_SUCCESS means Paystack itself already confirmed the refund
+  // processed — nothing for an admin to do, same as a manually-marked PAID.
+  if (state.success || paidAt || refundStatus === "REFUND_SUCCESS") {
     return (
       <div className="flex items-center justify-between rounded-xl bg-emerald-50 p-4 text-sm text-emerald-700 ring-1 ring-emerald-600/20">
         <span>
           {formatNaira(amount)} to {buyerName ?? "buyer"} — {reference}
         </span>
         <span className="text-xs text-emerald-600">
-          {paidAt ? `Paid ${new Date(paidAt).toLocaleString("en-NG")}` : "Marked paid"}
+          {paidAt
+            ? `Paid ${new Date(paidAt).toLocaleString("en-NG")}`
+            : refundStatus === "REFUND_SUCCESS"
+            ? "Confirmed by Paystack"
+            : "Marked paid"}
         </span>
       </div>
     );
@@ -59,6 +75,11 @@ export function RefundRequestCard({
             {reference} · {buyerName ?? "Buyer"} · requested{" "}
             {new Date(createdAt).toLocaleString("en-NG")}
           </p>
+          {refundStatus && REFUND_STATUS_LABEL[refundStatus] && (
+            <p className="mt-1 text-xs font-medium text-amber-600">
+              {REFUND_STATUS_LABEL[refundStatus]}
+            </p>
+          )}
         </div>
       </div>
 

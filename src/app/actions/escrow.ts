@@ -17,7 +17,14 @@ import { generateWithdrawalOtp } from "@/lib/otp";
 import { normalizeNigerianPhone } from "@/lib/phone";
 import { namesMatch } from "@/lib/nameMatch";
 import { DISPUTE_REASONS, DISPUTE_REASON_LABEL } from "@/lib/status";
-import { queueManualRefund } from "@/lib/refund";
+import {
+  queueManualRefund,
+  markRefundPending,
+  markRefundOutcome,
+  refundReferenceFor,
+  isDuplicateRefundReference,
+  resolveUnclearRefund,
+} from "@/lib/refund";
 import { generateBuyerToken, generateDeliveryOtpSecret, decryptSecret, MAX_OTP_ATTEMPTS } from "@/lib/secretCodec";
 import { setBuyerTokenCookie, isBuyerAuthenticated, ensureBuyerLink, buyerTokenExpiry } from "@/lib/buyerAuth";
 import { checkRateLimit, ipBucket, getClientIp, RATE_LIMIT_MESSAGE } from "@/lib/rateLimit";
@@ -52,6 +59,7 @@ import {
   refundTransaction,
   TEST_BANK_CODE,
   isPaystackTestMode,
+  STARTER_BUSINESS_REJECTION,
 } from "@/lib/paystack";
 
 const MAX_REFERENCE_RETRIES = 5;
@@ -1033,13 +1041,14 @@ export async function sellerMutualRefundAction(
   if (transaction.sellerId !== seller.id) return { error: "Not your order" };
 
   try {
-    await prisma.$transaction((tx) =>
-      resolveDisputeForBuyer(
+    await prisma.$transaction(async (tx) => {
+      await resolveDisputeForBuyer(
         tx,
         transaction,
         "Mutual agreement — seller refunded buyer directly"
-      )
-    );
+      );
+      await markRefundPending(tx, transaction.id, transaction.totalPaid);
+    });
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Could not refund buyer" };
   }
@@ -1048,13 +1057,25 @@ export async function sellerMutualRefundAction(
   // call fails or the process dies in between, the order is already REFUNDED
   // and queueManualRefund below is a safe, idempotent fallback, never a
   // double-refund risk.
+  const refundRef = refundReferenceFor(transaction);
   try {
-    await refundTransaction(transaction.paystackReference ?? transaction.reference);
-  } catch (err) {
-    console.error("[sellerMutualRefundAction] Paystack refund failed", err);
-    await prisma.$transaction((tx) =>
-      queueManualRefund(tx, transaction.id, transaction.totalPaid)
+    const result = await refundTransaction(
+      transaction.paystackReference ?? transaction.reference,
+      refundRef
     );
+    await prisma.$transaction((tx) =>
+      markRefundOutcome(tx, transaction.id, transaction.totalPaid, result.status)
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Paystack refund call failed";
+    console.error("[sellerMutualRefundAction] Paystack refund failed", message);
+    if (isDuplicateRefundReference(message)) {
+      await resolveUnclearRefund(transaction.id, refundRef, transaction.totalPaid, message);
+    } else {
+      await prisma.$transaction((tx) =>
+        queueManualRefund(tx, transaction.id, transaction.totalPaid, message)
+      );
+    }
   }
 
   revalidatePath(`/pay/${reference}`);
@@ -1223,17 +1244,89 @@ export async function requestWithdrawalOtpAction(
   };
 }
 
-// Paystack's exact wording for this rejection is:
-//   "You cannot initiate third party payouts as a starter business"
-// Match that literal phrase first (case-insensitive), with looser variants
-// as a fallback since Paystack doesn't document a stable error code here.
-const STARTER_BUSINESS_REJECTION =
-  /you cannot initiate third party payouts as a starter business|starter business|starter plan|third[- ]?part(?:y|ies)/i;
-
 /** The actual payout, run only once the withdrawal OTP has been verified.
  *  Debits the wallet first (atomically guarded on sufficient balance), then
  *  calls Paystack — reversing the debit with a ledger CREDIT entry if the
  *  transfer genuinely fails, so money is never gone without a trace. */
+/**
+ * Resolves an uncertain transfer outcome by asking Paystack directly, never
+ * guessing from the shape of our own request. Reverses the debit only on a
+ * confirmed failure; on anything still ambiguous after asking, the debit is
+ * left exactly as it is and the already-existing PayoutRequest tracking row
+ * (created by processWithdrawal before Paystack was ever called) is updated
+ * in place for manual review — never a second row, never a duplicate.
+ */
+async function resolveUncertainTransfer(
+  seller: User,
+  reference: string,
+  amount: Prisma.Decimal,
+  context: string
+): Promise<WithdrawState> {
+  let verified: Awaited<ReturnType<typeof verifyTransferStatus>> | null = null;
+  try {
+    verified = await verifyTransferStatus(reference);
+  } catch (verifyErr) {
+    console.error(`[processWithdrawal] Could not verify transfer status for ${reference}`, verifyErr);
+  }
+
+  if (verified?.status === "success") {
+    // It went through after all — keep the debit, nothing to reverse.
+    await prisma.payoutRequest.update({
+      where: { reference },
+      data: { status: "PAID", paidAt: new Date(), reason: "Paystack transfer confirmed via verify" },
+    });
+    revalidatePath("/dashboard/seller");
+    return { success: true };
+  }
+
+  if (verified?.status === "failed" || verified?.status === "reversed") {
+    // Confirmed by Paystack, not just inferred from our own error — safe to
+    // reverse the debit with a CREDIT ledger entry, and nothing is owed so
+    // the tracking row is removed rather than left to be mistaken for a
+    // pending payout.
+    await prisma.$transaction(async (tx) => {
+      const reversed = await tx.user.update({
+        where: { id: seller.id },
+        data: { walletBalance: { increment: amount } },
+      });
+      await tx.ledgerEntry.create({
+        data: {
+          userId: seller.id,
+          type: "CREDIT",
+          amount,
+          balanceAfter: reversed.walletBalance,
+          description: `Withdrawal reversal — Paystack transfer failed (${reference}): ${context}`,
+        },
+      });
+      await tx.payoutRequest.delete({ where: { reference } });
+    });
+    return { error: context };
+  }
+
+  // Genuinely unknown: the verify call itself failed, or Paystack still
+  // reports the transfer as pending. Guessing either way is the unsafe move
+  // (reverse a transfer that later succeeds -> duplicate payout; treat it as
+  // settled when it never happened -> seller never gets paid with no record
+  // of it). Leave the debit and the tracking row exactly as they are, with
+  // the reason updated so a human can resolve it against Paystack's own
+  // dashboard.
+  try {
+    await prisma.payoutRequest.update({
+      where: { reference },
+      data: {
+        reason: `Unconfirmed transfer outcome — verify against Paystack before paying again: ${context}`,
+      },
+    });
+  } catch (queueErr) {
+    console.error(
+      `[processWithdrawal] Could not update unconfirmed-transfer review for ${reference}`,
+      queueErr
+    );
+  }
+  revalidatePath("/dashboard/seller");
+  return { success: true, queued: true };
+}
+
 async function processWithdrawal(seller: User): Promise<WithdrawState> {
   const config = await getPlatformConfig();
   const amount = seller.walletBalance;
@@ -1258,6 +1351,21 @@ async function processWithdrawal(seller: User): Promise<WithdrawState> {
           description: `Withdrawal to ${seller.accountName ?? "bank"} (${reference})`,
         },
       });
+      // Created in the SAME transaction as the debit, so a crash right
+      // after this commits still leaves a trace that a withdrawal was in
+      // flight — instead of looking identical to a quiet legitimate
+      // success. PENDING_MANUAL here starts as a transient "awaiting
+      // Paystack outcome" marker; every branch below either upgrades it to
+      // PAID, deletes it on a confirmed reversal, or leaves it as the
+      // genuine manual-review queue entry admins already see today.
+      await tx.payoutRequest.create({
+        data: {
+          sellerId: seller.id,
+          amount,
+          reference,
+          reason: "Awaiting Paystack transfer outcome",
+        },
+      });
     });
   } catch (err) {
     if (err instanceof Error && err.message === "INSUFFICIENT_BALANCE") {
@@ -1269,12 +1377,24 @@ async function processWithdrawal(seller: User): Promise<WithdrawState> {
 
   let starterBusinessReason: string | null = null;
   try {
-    await initiateTransfer({
+    const result = await initiateTransfer({
       amountKobo: nairaToKobo(amount),
       recipientCode: seller.paystackRecipientCode!,
       reference,
       reason: `${config.platformName} seller payout`,
     });
+    if (result.status === "success") {
+      await prisma.payoutRequest.update({
+        where: { reference },
+        data: { status: "PAID", paidAt: new Date(), reason: "Paystack transfer confirmed automatically" },
+      });
+      revalidatePath("/dashboard/seller");
+      return { success: true };
+    }
+    // Paystack accepted the request but hasn't confirmed settlement yet
+    // (e.g. "pending"/"otp") — resolve it the same careful way as a thrown
+    // error below, instead of assuming success just because nothing threw.
+    return await resolveUncertainTransfer(seller, reference, amount, `Transfer status: ${result.status}`);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Transfer failed, please try again";
     const matchedStarterBusiness = STARTER_BUSINESS_REJECTION.test(message);
@@ -1289,66 +1409,7 @@ async function processWithdrawal(seller: User): Promise<WithdrawState> {
       // assumption would hand the seller a free duplicate payout the moment
       // the transfer actually clears. Ask Paystack directly before touching
       // the wallet either way.
-      let verified: Awaited<ReturnType<typeof verifyTransferStatus>> | null = null;
-      try {
-        verified = await verifyTransferStatus(reference);
-      } catch (verifyErr) {
-        console.error(
-          `[processWithdrawal] Could not verify transfer status for ${reference}`,
-          verifyErr
-        );
-      }
-
-      if (verified?.status === "success") {
-        // It went through after all — keep the debit, nothing to reverse.
-        revalidatePath("/dashboard/seller");
-        return { success: true };
-      }
-
-      if (verified?.status === "failed" || verified?.status === "reversed") {
-        // Confirmed by Paystack, not just inferred from our own error — safe
-        // to reverse the debit with a CREDIT ledger entry.
-        await prisma.$transaction(async (tx) => {
-          const reversed = await tx.user.update({
-            where: { id: seller.id },
-            data: { walletBalance: { increment: amount } },
-          });
-          await tx.ledgerEntry.create({
-            data: {
-              userId: seller.id,
-              type: "CREDIT",
-              amount,
-              balanceAfter: reversed.walletBalance,
-              description: `Withdrawal reversal — Paystack transfer failed (${reference}): ${message}`,
-            },
-          });
-        });
-        return { error: message };
-      }
-
-      // Genuinely unknown: the verify call itself failed, or Paystack still
-      // reports the transfer as pending. Guessing either way is the unsafe
-      // move (reverse a transfer that later succeeds -> duplicate payout;
-      // treat it as settled when it never happened -> seller never gets
-      // paid with no record of it). Leave the debit exactly as it is and
-      // surface it for a human to resolve against Paystack's dashboard.
-      try {
-        await prisma.payoutRequest.create({
-          data: {
-            sellerId: seller.id,
-            amount,
-            reference,
-            reason: `Unconfirmed transfer outcome after an error — verify against Paystack before paying again: ${message}`,
-          },
-        });
-      } catch (queueErr) {
-        console.error(
-          `[processWithdrawal] Could not queue unconfirmed-transfer review for ${reference}`,
-          queueErr
-        );
-      }
-      revalidatePath("/dashboard/seller");
-      return { success: true, queued: true };
+      return await resolveUncertainTransfer(seller, reference, amount, message);
     }
     // Starter Business accounts can't send third-party payouts automatically —
     // queue it for an admin to pay out-of-band instead of failing outright.
@@ -1358,8 +1419,9 @@ async function processWithdrawal(seller: User): Promise<WithdrawState> {
 
   if (starterBusinessReason) {
     try {
-      await prisma.payoutRequest.create({
-        data: { sellerId: seller.id, amount, reference, reason: starterBusinessReason },
+      await prisma.payoutRequest.update({
+        where: { reference },
+        data: { reason: starterBusinessReason },
       });
     } catch (err) {
       console.error(`[processWithdrawal] Could not queue manual payout for ${reference}`, err);

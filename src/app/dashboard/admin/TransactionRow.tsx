@@ -42,6 +42,15 @@ const NON_TERMINAL: EscrowStatus[] = [
   "DISPUTED",
 ];
 
+// Every non-terminal refund state still needs an admin's eyes — not just the
+// original "Paystack rejected it outright" (PENDING_MANUAL) case.
+const REFUND_NEEDS_ATTENTION = ["PENDING_MANUAL", "REFUND_PENDING", "REFUND_SUBMITTED"];
+const REFUND_RESOLVED_MESSAGE: Record<string, string> = {
+  PENDING_MANUAL: "Paystack's automatic refund failed. Settle to the buyer's bank above, then mark it paid.",
+  REFUND_PENDING: "Refund decided but not yet confirmed by Paystack. Verify against Paystack before marking paid.",
+  REFUND_SUBMITTED: "Refund submitted to Paystack but not yet confirmed. Verify against Paystack before marking paid.",
+};
+
 const initial: OverrideState = {};
 const initialRefundPaid: MarkRefundPaidState = {};
 
@@ -55,8 +64,12 @@ export function TransactionRow({ order }: { order: TransactionView }) {
   );
 
   const overridable = NON_TERMINAL.includes(order.status);
-  const refundPaid = refundPaidState.success || order.refundStatus === "PAID";
-  const refundPending = !refundPaid && order.refundStatus === "PENDING_MANUAL";
+  const refundPaid =
+    refundPaidState.success ||
+    order.refundStatus === "PAID" ||
+    order.refundStatus === "REFUND_SUCCESS";
+  const refundPending =
+    !refundPaid && REFUND_NEEDS_ATTENTION.includes(order.refundStatus ?? "");
 
   return (
     <div className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-900/5 sm:p-5">
@@ -95,9 +108,10 @@ export function TransactionRow({ order }: { order: TransactionView }) {
       {refundPending && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 px-3 py-2 ring-1 ring-inset ring-amber-200">
           <p className="text-xs text-amber-800">
-            Pending manual refund of {formatNaira(order.refundAmount ?? order.totalPaid)}{" "}
-            — Paystack&apos;s automatic refund failed. Settle to the buyer&apos;s
-            bank above, then mark it paid.
+            Pending manual refund of {formatNaira(order.refundAmount ?? order.totalPaid)} —{" "}
+            {order.refundStatus && REFUND_RESOLVED_MESSAGE[order.refundStatus]
+              ? REFUND_RESOLVED_MESSAGE[order.refundStatus]
+              : "Settle to the buyer's bank above, then mark it paid."}
           </p>
           <form action={refundPaidAction}>
             <input type="hidden" name="reference" value={order.reference} />

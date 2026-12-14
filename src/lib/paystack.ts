@@ -163,6 +163,18 @@ export function initiateTransfer(
   });
 }
 
+// Paystack's exact wording for a Starter Business account rejecting a
+// third-party payout is:
+//   "You cannot initiate third party payouts as a starter business"
+// Match that literal phrase first (case-insensitive), with looser variants
+// as a fallback since Paystack doesn't document a stable error code here.
+// This rejection happens synchronously inside initiateTransfer — Paystack
+// never creates a transfer object for the reference, so verifyTransferStatus
+// has nothing to ever find for these; reconciliation must skip them, not
+// poll them.
+export const STARTER_BUSINESS_REJECTION =
+  /you cannot initiate third party payouts as a starter business|starter business|starter plan|third[- ]?part(?:y|ies)/i;
+
 export interface TransferVerifyResult {
   status: "success" | "failed" | "pending" | "reversed" | "otp" | string;
   reference: string;
@@ -234,22 +246,51 @@ export async function listBanks(): Promise<BankListItem[]> {
 export interface RefundResult {
   status: string;
   amount: number; // kobo
+  reference: string;
 }
 
 /**
  * Refunds a buyer's original charge (Flow E dispute resolution). Pass
  * amountKobo for a partial refund (e.g. item price only, PoD protection);
- * omit it for a full refund of the original charge.
+ * omit it for a full refund of the original charge. refundReference must be
+ * a deterministic, caller-derived string (see refundReferenceFor in
+ * @/lib/refund) — Paystack enforces it as unique, so a retried call against
+ * a refund that already exists fails with a duplicate-reference error
+ * instead of silently creating a second refund, and that same reference can
+ * look the real outcome up afterward via findRefundByReference.
  */
 export function refundTransaction(
   transactionReference: string,
+  refundReference: string,
   amountKobo?: number
 ): Promise<RefundResult> {
   return paystackRequest<RefundResult>("/refund", {
     method: "POST",
     body: JSON.stringify({
       transaction: transactionReference,
+      reference: refundReference,
       ...(amountKobo !== undefined ? { amount: amountKobo } : {}),
     }),
   });
+}
+
+export interface RefundRecord {
+  reference: string;
+  status: "pending" | "processing" | "processed" | "failed" | string;
+  amount: number; // kobo
+}
+
+/**
+ * Looks up a refund by OUR reference via Paystack's documented List Refunds
+ * endpoint filtered by `reference` (Paystack has no dedicated single-refund
+ * GET by our own reference, only this list-filtered-to-one-row form —
+ * https://paystack.com/docs/payments/refunds/). Used by reconciliation to
+ * resolve a refund left REFUND_PENDING/REFUND_SUBMITTED, never to guess at
+ * an outcome locally.
+ */
+export async function findRefundByReference(reference: string): Promise<RefundRecord | null> {
+  const result = await paystackRequest<RefundRecord[]>(
+    `/refund?reference=${encodeURIComponent(reference)}`
+  );
+  return result[0] ?? null;
 }

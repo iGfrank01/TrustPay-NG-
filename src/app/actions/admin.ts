@@ -17,7 +17,14 @@ import { nairaToKobo, koboToNaira } from "@/lib/money";
 import { getPlatformConfig, revalidatePlatformConfig } from "@/lib/config";
 import { logAdminAction } from "@/lib/audit";
 import { hashPassword } from "@/lib/password";
-import { queueManualRefund } from "@/lib/refund";
+import {
+  queueManualRefund,
+  markRefundPending,
+  markRefundOutcome,
+  refundReferenceFor,
+  isDuplicateRefundReference,
+  resolveUnclearRefund,
+} from "@/lib/refund";
 
 export interface ResolveDisputeState {
   error?: string;
@@ -58,12 +65,22 @@ export async function resolveDisputeForSellerAction(
   });
   if (!transaction) return { error: "Order not found" };
 
-  // Status change commits first; Paystack is only called once it has
-  // succeeded, so a failed/slow refund call can never leave the order in a
-  // half-resolved state or risk a double-refund on retry.
+  // PoD protection only refunds the item price — the seller keeps the
+  // delivery fee for the completed logistics leg. In DEPOSIT mode the buyer
+  // never paid the full itemAmount into escrow in the first place (only
+  // depositPercent% of it did), so the refund — and the manual-refund
+  // fallback amount — must use the same escrowed-amount snapshot flows.ts
+  // uses for payouts, not the raw item price, or this would try to refund
+  // more than Paystack ever actually collected on this transaction.
+  const refundableAmount = escrowedItemAmount(transaction);
+
+  // Status change and refundStatus=REFUND_PENDING commit together, before
+  // Paystack is ever called, so a crash right after this point still leaves
+  // a REFUND_PENDING trace instead of no record at all.
   try {
     await prisma.$transaction(async (tx) => {
       await resolveDisputeForSeller(tx, transaction, adminNotes);
+      await markRefundPending(tx, transaction.id, refundableAmount);
       await logAdminAction(tx, {
         adminId: admin.id,
         action: "RESOLVE_DISPUTE_POD_PROTECTION",
@@ -80,24 +97,26 @@ export async function resolveDisputeForSellerAction(
     };
   }
 
-  // PoD protection only refunds the item price — the seller keeps the
-  // delivery fee for the completed logistics leg. In DEPOSIT mode the buyer
-  // never paid the full itemAmount into escrow in the first place (only
-  // depositPercent% of it did), so the refund — and the manual-refund
-  // fallback amount — must use the same escrowed-amount snapshot flows.ts
-  // uses for payouts, not the raw item price, or this would try to refund
-  // more than Paystack ever actually collected on this transaction.
-  const refundableAmount = escrowedItemAmount(transaction);
+  const refundRef = refundReferenceFor(transaction);
   try {
-    await refundTransaction(
+    const result = await refundTransaction(
       transaction.paystackReference ?? transaction.reference,
+      refundRef,
       nairaToKobo(refundableAmount)
     );
-  } catch (err) {
-    console.error("[resolveDisputeForSellerAction] Paystack refund failed", err);
     await prisma.$transaction((tx) =>
-      queueManualRefund(tx, transaction.id, refundableAmount)
+      markRefundOutcome(tx, transaction.id, refundableAmount, result.status)
     );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Paystack refund call failed";
+    console.error("[resolveDisputeForSellerAction] Paystack refund failed", message);
+    if (isDuplicateRefundReference(message)) {
+      await resolveUnclearRefund(transaction.id, refundRef, refundableAmount, message);
+    } else {
+      await prisma.$transaction((tx) =>
+        queueManualRefund(tx, transaction.id, refundableAmount, message)
+      );
+    }
   }
 
   revalidatePath("/dashboard/admin", "layout");
@@ -213,8 +232,16 @@ export async function markRefundPaidAction(
 
   const transaction = await prisma.escrowTransaction.findUnique({ where: { reference } });
   if (!transaction) return { error: "Order not found" };
-  if (transaction.refundStatus === "PAID") return { success: true };
-  if (transaction.refundStatus !== "PENDING_MANUAL") {
+  if (transaction.refundStatus === "PAID" || transaction.refundStatus === "REFUND_SUCCESS") {
+    return { success: true };
+  }
+  // PENDING_MANUAL: Paystack rejected the refund call outright.
+  // REFUND_PENDING / REFUND_SUBMITTED: the refund was decided but Paystack
+  // never gave (or we never recorded) a confirmed outcome — an admin who has
+  // verified out-of-band that the buyer was actually paid can still resolve
+  // these manually rather than leaving them stuck forever.
+  const resolvableStates = ["PENDING_MANUAL", "REFUND_PENDING", "REFUND_SUBMITTED"];
+  if (!transaction.refundStatus || !resolvableStates.includes(transaction.refundStatus)) {
     return { error: "This order has no pending manual refund" };
   }
 
@@ -228,7 +255,7 @@ export async function markRefundPaidAction(
       action: "MARK_REFUND_PAID",
       targetType: "EscrowTransaction",
       targetId: transaction.id,
-      previousValue: { refundStatus: "PENDING_MANUAL" },
+      previousValue: { refundStatus: transaction.refundStatus },
       newValue: { refundStatus: "PAID" },
     });
   });
@@ -262,6 +289,7 @@ export async function resolveDisputeForBuyerAction(
   try {
     await prisma.$transaction(async (tx) => {
       await resolveDisputeForBuyer(tx, transaction, adminNotes);
+      await markRefundPending(tx, transaction.id, transaction.totalPaid);
       await logAdminAction(tx, {
         adminId: admin.id,
         action: "RESOLVE_DISPUTE_REFUND_BUYER",
@@ -278,13 +306,25 @@ export async function resolveDisputeForBuyerAction(
     };
   }
 
+  const refundRef = refundReferenceFor(transaction);
   try {
-    await refundTransaction(transaction.paystackReference ?? transaction.reference);
-  } catch (err) {
-    console.error("[resolveDisputeForBuyerAction] Paystack refund failed", err);
-    await prisma.$transaction((tx) =>
-      queueManualRefund(tx, transaction.id, transaction.totalPaid)
+    const result = await refundTransaction(
+      transaction.paystackReference ?? transaction.reference,
+      refundRef
     );
+    await prisma.$transaction((tx) =>
+      markRefundOutcome(tx, transaction.id, transaction.totalPaid, result.status)
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Paystack refund call failed";
+    console.error("[resolveDisputeForBuyerAction] Paystack refund failed", message);
+    if (isDuplicateRefundReference(message)) {
+      await resolveUnclearRefund(transaction.id, refundRef, transaction.totalPaid, message);
+    } else {
+      await prisma.$transaction((tx) =>
+        queueManualRefund(tx, transaction.id, transaction.totalPaid, message)
+      );
+    }
   }
 
   revalidatePath("/dashboard/admin", "layout");
@@ -367,6 +407,7 @@ export async function forceRefundAction(
   try {
     await prisma.$transaction(async (tx) => {
       await forceRefundFunds(tx, transaction, adminNotes);
+      await markRefundPending(tx, transaction.id, transaction.totalPaid);
       await logAdminAction(tx, {
         adminId: admin.id,
         action: "FORCE_REFUND",
@@ -381,13 +422,25 @@ export async function forceRefundAction(
     return { error: err instanceof Error ? err.message : "Could not force-refund" };
   }
 
+  const refundRef = refundReferenceFor(transaction);
   try {
-    await refundTransaction(transaction.paystackReference ?? transaction.reference);
-  } catch (err) {
-    console.error("[forceRefundAction] Paystack refund failed", err);
-    await prisma.$transaction((tx) =>
-      queueManualRefund(tx, transaction.id, transaction.totalPaid)
+    const result = await refundTransaction(
+      transaction.paystackReference ?? transaction.reference,
+      refundRef
     );
+    await prisma.$transaction((tx) =>
+      markRefundOutcome(tx, transaction.id, transaction.totalPaid, result.status)
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Paystack refund call failed";
+    console.error("[forceRefundAction] Paystack refund failed", message);
+    if (isDuplicateRefundReference(message)) {
+      await resolveUnclearRefund(transaction.id, refundRef, transaction.totalPaid, message);
+    } else {
+      await prisma.$transaction((tx) =>
+        queueManualRefund(tx, transaction.id, transaction.totalPaid, message)
+      );
+    }
   }
 
   revalidatePath("/dashboard/admin", "layout");
@@ -520,37 +573,54 @@ export async function adjustWalletAction(
   const target = await prisma.user.findUnique({ where: { id: userId } });
   if (!target) return { error: "User not found" };
 
-  if (direction === "DEBIT" && target.walletBalance.lessThan(amount)) {
-    return { error: "Debit amount exceeds the user's wallet balance" };
+  try {
+    await prisma.$transaction(async (tx) => {
+      let updated;
+      if (direction === "DEBIT") {
+        // The balance can move between the read above and this write (a
+        // concurrent withdrawal, another admin adjustment) — guard the
+        // decrement with the same atomic gte check processWithdrawal uses,
+        // instead of trusting the stale `target.walletBalance` read.
+        const guard = await tx.user.updateMany({
+          where: { id: userId, walletBalance: { gte: amount } },
+          data: { walletBalance: { decrement: amount } },
+        });
+        if (guard.count !== 1) {
+          throw new Error("INSUFFICIENT_BALANCE");
+        }
+        updated = await tx.user.findUniqueOrThrow({ where: { id: userId } });
+      } else {
+        updated = await tx.user.update({
+          where: { id: userId },
+          data: { walletBalance: { increment: amount } },
+        });
+      }
+      await tx.ledgerEntry.create({
+        data: {
+          userId,
+          type: direction,
+          amount,
+          balanceAfter: updated.walletBalance,
+          description: `Admin ${direction === "CREDIT" ? "credit" : "debit"}: ${reason}`,
+        },
+      });
+      await logAdminAction(tx, {
+        adminId: admin.id,
+        action: direction === "CREDIT" ? "CREDIT_WALLET" : "DEBIT_WALLET",
+        targetType: "User",
+        targetId: userId,
+        previousValue: { walletBalance: target.walletBalance.toString() },
+        newValue: { walletBalance: updated.walletBalance.toString() },
+        notes: reason,
+      });
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message === "INSUFFICIENT_BALANCE") {
+      return { error: "Debit amount exceeds the user's wallet balance" };
+    }
+    console.error("[adjustWalletAction] Failed", err);
+    return { error: "Could not adjust wallet balance, please try again" };
   }
-
-  await prisma.$transaction(async (tx) => {
-    const updated = await tx.user.update({
-      where: { id: userId },
-      data: {
-        walletBalance:
-          direction === "CREDIT" ? { increment: amount } : { decrement: amount },
-      },
-    });
-    await tx.ledgerEntry.create({
-      data: {
-        userId,
-        type: direction,
-        amount,
-        balanceAfter: updated.walletBalance,
-        description: `Admin ${direction === "CREDIT" ? "credit" : "debit"}: ${reason}`,
-      },
-    });
-    await logAdminAction(tx, {
-      adminId: admin.id,
-      action: direction === "CREDIT" ? "CREDIT_WALLET" : "DEBIT_WALLET",
-      targetType: "User",
-      targetId: userId,
-      previousValue: { walletBalance: target.walletBalance.toString() },
-      newValue: { walletBalance: updated.walletBalance.toString() },
-      notes: reason,
-    });
-  });
 
   revalidatePath("/dashboard/admin", "layout");
   return { success: true };

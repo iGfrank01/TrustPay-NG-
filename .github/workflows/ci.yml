@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Everything here runs against a disposable Postgres service container, never
+# the live Supabase database — no live credentials are used or needed.
+env:
+  DATABASE_URL: postgresql://postgres:postgres@localhost:5432/trustpay_ci
+  DIRECT_URL: postgresql://postgres:postgres@localhost:5432/trustpay_ci
+  AUTH_SECRET: ci-only-placeholder-secret-never-used-for-real-data
+  CRON_SECRET: ci-only-placeholder-cron-secret
+  ADMIN_SETUP_KEY: ci-only-placeholder-admin-setup-key
+  PAYSTACK_SECRET_KEY: sk_test_ci_placeholder_never_calls_paystack
+  NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY: pk_test_ci_placeholder
+  NEXT_PUBLIC_APP_URL: http://localhost:3000
+  SUPABASE_URL: https://placeholder.supabase.co
+  SUPABASE_ANON_KEY: ci-placeholder
+  SUPABASE_SERVICE_ROLE_KEY: ci-placeholder
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: trustpay_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Prisma generate
+        run: npx prisma generate
+
+      - name: Push schema to the disposable CI database
+        run: npx prisma db push --skip-generate
+
+      - name: Type-check
+        run: npx tsc --noEmit
+
+      - name: Lint
+        run: npx eslint src --max-warnings=0
+
+      - name: Build
+        run: npm run build
+
+      - name: Security & financial-integrity regression tests
+        run: node scripts/security-audit-tests.js

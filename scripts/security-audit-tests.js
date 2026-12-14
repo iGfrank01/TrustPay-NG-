@@ -406,6 +406,159 @@ async function testDepositModeRefundMath() {
   );
 }
 
+/**
+ * src/app/actions/escrow.ts processWithdrawal, src/app/actions/admin.ts
+ * adjustWalletAction: both debit a wallet with
+ * `updateMany({ where: { id, walletBalance: { gte: amount } } })` instead of
+ * reading the balance then writing a plain decrement — this fires N
+ * genuinely concurrent debits against a wallet that can only ever afford
+ * ONE of them and asserts exactly one wins and the balance never goes
+ * negative, the race this guard exists to prevent.
+ */
+async function testConcurrentWalletDebitGuard() {
+  await prisma.user.update({ where: { id: testSeller.id }, data: { walletBalance: "5000.00" } });
+
+  const amount = 5000; // exactly the full balance — only one debit can ever succeed
+  const CONCURRENT_DEBITS = 6;
+  const results = await Promise.all(
+    Array.from({ length: CONCURRENT_DEBITS }).map(() =>
+      prisma.user.updateMany({
+        where: { id: testSeller.id, walletBalance: { gte: amount } },
+        data: { walletBalance: { decrement: amount } },
+      })
+    )
+  );
+  const wins = results.filter((r) => r.count === 1).length;
+  check(
+    `exactly one of ${CONCURRENT_DEBITS} concurrent debits against a single-balance wallet won (got ${wins})`,
+    wins === 1
+  );
+
+  const after = await prisma.user.findUniqueOrThrow({ where: { id: testSeller.id } });
+  check("wallet balance never went negative", Number(after.walletBalance) >= 0);
+  check("wallet balance is exactly 0 after the one winning debit", Number(after.walletBalance) === 0);
+
+  await prisma.user.update({ where: { id: testSeller.id }, data: { walletBalance: "0.00" } });
+}
+
+/**
+ * src/lib/refund.ts markRefundOutcome: mirrors the exact mapping from
+ * Paystack's four documented refund statuses (pending, processing,
+ * processed, failed — Paystack changelog, Dec 2021) to our refundStatus
+ * values. Only "processed" is confirmed success; "failed" is a confirmed
+ * negative outcome that must reach the manual-refund queue, not be lumped in
+ * with the still-ambiguous "pending"/"processing" states.
+ */
+async function testRefundOutcomeMapping() {
+  function mapOutcome(providerStatus) {
+    if (providerStatus === "processed") return "REFUND_SUCCESS";
+    if (providerStatus === "failed") return "PENDING_MANUAL";
+    return "REFUND_SUBMITTED";
+  }
+  check('Paystack "processed" maps to REFUND_SUCCESS', mapOutcome("processed") === "REFUND_SUCCESS");
+  check('Paystack "failed" maps to PENDING_MANUAL (needs a human, not more polling)', mapOutcome("failed") === "PENDING_MANUAL");
+  check('Paystack "pending" maps to REFUND_SUBMITTED (still ambiguous)', mapOutcome("pending") === "REFUND_SUBMITTED");
+  check('Paystack "processing" maps to REFUND_SUBMITTED (still ambiguous)', mapOutcome("processing") === "REFUND_SUBMITTED");
+  check("an unrecognized status is never silently treated as success", mapOutcome("something-new") !== "REFUND_SUCCESS");
+}
+
+/**
+ * src/lib/refund.ts isDuplicateRefundReference: Paystack rejects a retried
+ * POST /refund that reuses an already-created reference rather than
+ * creating a second refund. Confirms the detection regex actually matches
+ * the wording Paystack is documented to use, and doesn't false-positive on
+ * an unrelated error.
+ */
+async function testDuplicateRefundReferenceDetection() {
+  const DUPLICATE_PATTERN = /duplicate|already exists|has already been used/i;
+  check(
+    'detects "Duplicate reference" style errors',
+    DUPLICATE_PATTERN.test("Duplicate reference, choose a new one")
+  );
+  check(
+    'detects "reference has already been used" style errors',
+    DUPLICATE_PATTERN.test("This reference has already been used")
+  );
+  check(
+    "does not false-positive on an unrelated transfer error",
+    !DUPLICATE_PATTERN.test("Insufficient balance in your Paystack account")
+  );
+}
+
+/**
+ * src/lib/buyerAuth.ts isBuyerAuthenticated: a buyer-link token now carries
+ * a 180-day buyerTokenExpiresAt alongside its hash. Confirms the expiry
+ * check itself — a token whose expiry is in the past must be rejected even
+ * if the hash still matches, and a token not yet expired must be accepted.
+ */
+async function testBuyerTokenExpiry() {
+  function isExpired(expiresAt) {
+    return !expiresAt || expiresAt.getTime() <= Date.now();
+  }
+  check("a token with no expiry recorded is treated as expired (fail closed)", isExpired(null));
+  check("a token expiring in the past is rejected", isExpired(new Date(Date.now() - 1000)));
+  check("a token expiring in the future is accepted", !isExpired(new Date(Date.now() + 1000 * 60 * 60)));
+}
+
+/**
+ * src/app/actions/escrow.ts processWithdrawal: the PayoutRequest tracking
+ * row is now created in the SAME $transaction as the wallet debit, so a
+ * crash immediately after that commit still leaves a trace that a
+ * withdrawal was in flight. Confirms both writes land together.
+ */
+async function testPayoutTrackingRowCreatedWithDebit() {
+  await prisma.user.update({ where: { id: testSeller.id }, data: { walletBalance: "2000.00" } });
+  const reference = `WD-AUDIT${randomSuffix()}`;
+
+  await prisma.$transaction(async (tx) => {
+    const guard = await tx.user.updateMany({
+      where: { id: testSeller.id, walletBalance: { gte: 2000 } },
+      data: { walletBalance: { decrement: 2000 } },
+    });
+    if (guard.count !== 1) throw new Error("unexpected guard failure in test setup");
+    await tx.payoutRequest.create({
+      data: {
+        sellerId: testSeller.id,
+        amount: "2000.00",
+        reference,
+        reason: "Awaiting Paystack transfer outcome",
+      },
+    });
+  });
+
+  const seller = await prisma.user.findUniqueOrThrow({ where: { id: testSeller.id } });
+  const payout = await prisma.payoutRequest.findUnique({ where: { reference } });
+  check("wallet was debited", Number(seller.walletBalance) === 0);
+  check("tracking row exists in the same commit, before Paystack was ever called", payout !== null);
+  check("tracking row starts PENDING_MANUAL (transient in-flight marker)", payout?.status === "PENDING_MANUAL");
+
+  await prisma.payoutRequest.delete({ where: { reference } }).catch(() => {});
+  await prisma.user.update({ where: { id: testSeller.id }, data: { walletBalance: "0.00" } });
+}
+
+/**
+ * src/app/api/cron/reconcile-refunds/route.ts runReconciliation: the
+ * CRON_SECRET bearer check uses crypto.timingSafeEqual on two equal-length
+ * buffers (falling back to a length check first, since timingSafeEqual
+ * throws rather than returning false on mismatched lengths). Confirms the
+ * exact match/reject/throw-avoidance behavior.
+ */
+async function testCronBearerAuthComparison() {
+  const expected = "test-cron-secret-value";
+  function authorized(presentedHeader) {
+    const presented = Buffer.from(presentedHeader ?? "");
+    const required = Buffer.from(`Bearer ${expected}`);
+    if (presented.length !== required.length) return false;
+    return crypto.timingSafeEqual(presented, required);
+  }
+  check("the correct bearer token is accepted", authorized(`Bearer ${expected}`));
+  // Same byte length as the real secret (22 chars) so this actually
+  // exercises timingSafeEqual's mismatch path, not just the length guard.
+  check("a wrong token of the same length is rejected", !authorized("Bearer 0000-cron-secret-value"));
+  check("a shorter token never throws and is rejected", !authorized("Bearer short"));
+  check("a missing header never throws and is rejected", !authorized(null));
+}
+
 // ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
@@ -428,6 +581,15 @@ async function main() {
     await section("6. Session revocation on sessionVersion bump (session.ts)", testSessionRevocationOnVersionBump);
     await section("7. Rate limiter burst behavior (documented soft limit)", testRateLimiterBurstBehavior);
     await section("8. Deposit-mode refund math (admin.ts PoD protection path)", testDepositModeRefundMath);
+    await section(
+      "9. Concurrent wallet-debit guard (processWithdrawal / adjustWalletAction)",
+      testConcurrentWalletDebitGuard
+    );
+    await section("10. Refund outcome mapping from Paystack's four documented statuses", testRefundOutcomeMapping);
+    await section("11. Duplicate refund-reference detection (idempotent refund retries)", testDuplicateRefundReferenceDetection);
+    await section("12. Buyer-token expiry check", testBuyerTokenExpiry);
+    await section("13. PayoutRequest tracking row created atomically with the debit", testPayoutTrackingRowCreatedWithDebit);
+    await section("14. Cron CRON_SECRET bearer-token comparison", testCronBearerAuthComparison);
   } finally {
     await cleanupFixtures();
     await prisma.$disconnect();

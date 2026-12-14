@@ -29,8 +29,8 @@ enum FeePayer {
 }
 
 enum PayoutStatus {
-  PENDING_MANUAL // Paystack rejected the automatic transfer (e.g. Starter Business account); queued for manual payout
-  PAID // Admin confirmed the seller was paid out-of-band
+  PENDING_MANUAL // Paystack rejected the automatic transfer (e.g. Starter Business account), or the outcome is genuinely ambiguous (a timeout/network error after the call); queued for admin review. Also used, transiently, as an "in-flight" marker the instant a withdrawal debits the wallet, before Paystack is ever called — see processWithdrawal in src/app/actions/escrow.ts.
+  PAID // Admin confirmed the seller was paid: either out-of-band (a genuine PENDING_MANUAL case), or automatically once Paystack confirmed the transfer succeeded (see `reason` for which).
 }
 
 enum EscrowStatus {
@@ -162,14 +162,22 @@ model EscrowTransaction {
   buyerAccountNumber String?
   buyerAccountName   String?
 
-  // Fallback manual-refund queue: set only when Paystack's automatic card
-  // refund (refundTransaction) fails during a buyer-favor dispute resolution
-  // or a force-refund — null | "PENDING_MANUAL" | "PAID". The amount is
-  // snapshotted since it differs by resolution path (PoD protection refunds
-  // only itemAmount; a full refund repays totalPaid).
+  // Refund operation lifecycle, set the instant the status flips to REFUNDED
+  // (or COMPLETED, for the PoD-protection partial refund) — BEFORE Paystack
+  // is ever called, so every refund is visibly tracked from the moment it's
+  // decided, not only once something goes wrong. One of:
+  //   null              -> no refund owed on this order
+  //   REFUND_PENDING    -> decided, Paystack not yet called
+  //   REFUND_SUBMITTED  -> Paystack accepted the call but hasn't confirmed completion yet
+  //   REFUND_SUCCESS    -> Paystack confirmed the refund completed
+  //   PENDING_MANUAL    -> Paystack rejected it, timed out, or the outcome is ambiguous; queued for admin review
+  //   PAID              -> admin confirmed a PENDING_MANUAL refund was paid out-of-band
+  // The amount is snapshotted since it differs by resolution path (PoD
+  // protection refunds only the escrowed deposit-adjusted item price; a
+  // full refund repays totalPaid).
   refundStatus String?
   refundAmount Decimal?  @db.Decimal(12, 2)
-  refundPaidAt DateTime?
+  refundPaidAt DateTime? // when an admin confirmed a PENDING_MANUAL refund was settled out-of-band
 
   productLinkId String? // set when this order was spawned from a reusable /buy/[slug] ProductLink rather than a one-time seller-created link
   productLink   ProductLink? @relation(fields: [productLinkId], references: [id])
@@ -299,9 +307,19 @@ model LedgerEntry {
   @@map("ledger_entries")
 }
 
-// A seller payout that Paystack's Transfer API couldn't send automatically
-// (e.g. a Starter Business account cannot initiate third-party payouts),
-// queued for an admin to pay out-of-band and mark PAID.
+// The auditable record of every withdrawal attempt — created the instant
+// the wallet is debited, before Paystack is ever called (status
+// PENDING_MANUAL, used transiently as an "in-flight" marker), so a crash
+// between the debit and the transfer call — or between the transfer call
+// and recording its outcome — always leaves a visible, reconcilable row
+// rather than a silently "lost" debit. `reference` is the same WD-...
+// reference passed to Paystack's transfer call, so this row and Paystack's
+// own transfer record are always the same operation. Upgraded to PAID the
+// instant Paystack confirms success (reason explains it was automatic, not
+// an admin's manual settlement), or deleted once a confirmed failure has
+// been reversed (nothing left owed, nothing left to review). A row that
+// stays PENDING_MANUAL — Starter Business, a genuinely ambiguous outcome,
+// or a crash — is exactly what admin's payout queue surfaces for review.
 model PayoutRequest {
   id        String       @id @default(cuid())
   sellerId  String
@@ -309,7 +327,7 @@ model PayoutRequest {
   amount    Decimal      @db.Decimal(12, 2)
   reference String       @unique
   status    PayoutStatus @default(PENDING_MANUAL)
-  reason    String? // Paystack's rejection message, for admin context
+  reason    String? // Paystack's rejection message, or ambiguity/auto-confirm context, for admin review
   paidAt    DateTime?
   createdAt DateTime     @default(now())
 

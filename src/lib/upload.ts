@@ -52,6 +52,27 @@ async function saveFile(
   const buffer = Buffer.from(await file.arrayBuffer());
   const ext = file.type.split("/")[1] === "quicktime" ? "mov" : file.type.split("/")[1];
   const basePath = `${subdir}/${namePrefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
+
+  // Exact-content dedup applies to every evidence type, including video —
+  // we have no frame-extraction dependency (FFmpeg) available to do a real
+  // perceptual/visual check on video the way analyzePhoto does for images,
+  // so this is the practical, zero-dependency floor: the same file, byte
+  // for byte, can never be reused as "proof" on two different orders. It
+  // catches an identical re-upload; it does NOT catch a re-encoded or
+  // trimmed copy of the same footage — that would need real video analysis,
+  // which is explicitly not claimed here.
+  if (context.category !== "kyc") {
+    const exactDuplicate = await prisma.uploadedEvidence.findFirst({
+      where: { sha256, transactionId: { not: context.transactionId } },
+      select: { id: true },
+    });
+    if (exactDuplicate) {
+      throw new Error(
+        "This file appears to have already been used for a different order. Please upload a new, original file."
+      );
+    }
+  }
 
   let analysis: Awaited<ReturnType<typeof analyzePhoto>> | null = null;
   if (context.category !== "kyc" && isImageType(file.type)) {
@@ -109,7 +130,7 @@ async function saveFile(
       category: context.category,
       transactionId: context.transactionId,
       uploaderRole: context.uploaderRole,
-      sha256: analysis?.sha256 ?? crypto.createHash("sha256").update(buffer).digest("hex"),
+      sha256,
       perceptualHash: analysis?.perceptualHash ?? null,
       fileSizeBytes: buffer.length,
       mimeType: file.type,
