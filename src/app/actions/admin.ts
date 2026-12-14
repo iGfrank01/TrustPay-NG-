@@ -2,6 +2,7 @@
 
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
+import type { EscrowTransaction } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getCurrentAdmin } from "@/lib/session";
 import {
@@ -25,6 +26,16 @@ import {
   isDuplicateRefundReference,
   resolveUnclearRefund,
 } from "@/lib/refund";
+import { assertAdminCan } from "@/lib/adminRoles";
+import {
+  amountRequiresDualApproval,
+  initiateFinancialApproval,
+  claimApprovalForExecution,
+  markApprovalExecuted,
+  rejectFinancialApproval,
+  cancelFinancialApproval,
+} from "@/lib/dualApproval";
+import { verifyTotpCode, decryptMfaSecret, checkMfaRateLimit } from "@/lib/mfa";
 
 export interface ResolveDisputeState {
   error?: string;
@@ -50,6 +61,11 @@ export async function resolveDisputeForSellerAction(
 ): Promise<ResolveDisputeState> {
   const admin = await getCurrentAdmin();
   if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "RESOLVE_DISPUTE");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
 
   const parsed = notesSchema.safeParse({
     reference: formData.get("reference"),
@@ -134,6 +150,11 @@ export async function resolveDisputeReleaseToSellerAction(
 ): Promise<ResolveDisputeState> {
   const admin = await getCurrentAdmin();
   if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "RESOLVE_DISPUTE");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
 
   const parsed = notesSchema.safeParse({
     reference: formData.get("reference"),
@@ -175,6 +196,26 @@ export async function resolveDisputeReleaseToSellerAction(
 export interface MarkPayoutPaidState {
   error?: string;
   success?: boolean;
+  pendingApproval?: boolean;
+}
+
+/** The actual effect of confirming a payout paid — see performForceRelease's
+ *  doc comment for why actingAdminId can differ from the original initiator. */
+async function performMarkPayoutPaid(actingAdminId: string, id: string): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    await tx.payoutRequest.update({
+      where: { id },
+      data: { status: "PAID", paidAt: new Date() },
+    });
+    await logAdminAction(tx, {
+      adminId: actingAdminId,
+      action: "MARK_PAYOUT_PAID",
+      targetType: "PayoutRequest",
+      targetId: id,
+      previousValue: { status: "PENDING_MANUAL" },
+      newValue: { status: "PAID" },
+    });
+  });
 }
 
 /** Admin confirms a queued PENDING_MANUAL payout was paid out-of-band. */
@@ -184,6 +225,11 @@ export async function markPayoutPaidAction(
 ): Promise<MarkPayoutPaidState> {
   const admin = await getCurrentAdmin();
   if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "MANUAL_PAYOUT_APPROVAL");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
 
   const id = formData.get("id");
   if (typeof id !== "string" || !id) return { error: "Invalid payout request" };
@@ -192,20 +238,22 @@ export async function markPayoutPaidAction(
   if (!payout) return { error: "Payout request not found" };
   if (payout.status === "PAID") return { success: true };
 
-  await prisma.$transaction(async (tx) => {
-    await tx.payoutRequest.update({
-      where: { id },
-      data: { status: "PAID", paidAt: new Date() },
-    });
-    await logAdminAction(tx, {
-      adminId: admin.id,
-      action: "MARK_PAYOUT_PAID",
+  const amount = Number(payout.amount);
+  if (await amountRequiresDualApproval(amount)) {
+    await initiateFinancialApproval(prisma, {
+      actionType: "MANUAL_PAYOUT_APPROVAL",
       targetType: "PayoutRequest",
       targetId: id,
-      previousValue: { status: "PENDING_MANUAL" },
-      newValue: { status: "PAID" },
+      payload: { id },
+      amount,
+      reason: `Confirm manual payout ${payout.reference} paid`,
+      initiatorId: admin.id,
     });
-  });
+    revalidatePath("/dashboard/admin", "layout");
+    return { pendingApproval: true };
+  }
+
+  await performMarkPayoutPaid(admin.id, id);
 
   revalidatePath("/dashboard/admin", "layout");
   return { success: true };
@@ -271,6 +319,11 @@ export async function resolveDisputeForBuyerAction(
 ): Promise<ResolveDisputeState> {
   const admin = await getCurrentAdmin();
   if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "RESOLVE_DISPUTE");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
 
   const parsed = notesSchema.safeParse({
     reference: formData.get("reference"),
@@ -343,6 +396,34 @@ const overrideSchema = z.object({
 export interface OverrideState {
   error?: string;
   success?: boolean;
+  /** Set instead of success/error when the amount crossed the dual-approval
+   *  threshold: nothing executed yet, a second admin must approve it from
+   *  the Pending Approvals panel. */
+  pendingApproval?: boolean;
+}
+
+/** The actual effect of a force-release — called either directly (below the
+ *  dual-approval threshold) or by approveFinancialApprovalAction once a
+ *  second admin has approved. `actingAdminId` is the admin whose action is
+ *  being logged: the original initiator for an immediate release, or the
+ *  approver for one that went through dual approval. */
+async function performForceRelease(
+  actingAdminId: string,
+  transaction: EscrowTransaction,
+  adminNotes: string
+): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    await forceReleaseFunds(tx, transaction, adminNotes);
+    await logAdminAction(tx, {
+      adminId: actingAdminId,
+      action: "FORCE_RELEASE",
+      targetType: "EscrowTransaction",
+      targetId: transaction.id,
+      previousValue: { status: transaction.status },
+      newValue: { status: "COMPLETED" },
+      notes: adminNotes,
+    });
+  });
 }
 
 export async function forceReleaseAction(
@@ -351,6 +432,11 @@ export async function forceReleaseAction(
 ): Promise<OverrideState> {
   const admin = await getCurrentAdmin();
   if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "FORCE_RELEASE");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
 
   const parsed = overrideSchema.safeParse({
     reference: formData.get("reference"),
@@ -364,19 +450,23 @@ export async function forceReleaseAction(
   const transaction = await prisma.escrowTransaction.findUnique({ where: { reference } });
   if (!transaction) return { error: "Order not found" };
 
-  try {
-    await prisma.$transaction(async (tx) => {
-      await forceReleaseFunds(tx, transaction, adminNotes);
-      await logAdminAction(tx, {
-        adminId: admin.id,
-        action: "FORCE_RELEASE",
-        targetType: "EscrowTransaction",
-        targetId: transaction.id,
-        previousValue: { status: transaction.status },
-        newValue: { status: "COMPLETED" },
-        notes: adminNotes,
-      });
+  const amount = Number(transaction.totalPaid);
+  if (await amountRequiresDualApproval(amount)) {
+    await initiateFinancialApproval(prisma, {
+      actionType: "FORCE_RELEASE",
+      targetType: "EscrowTransaction",
+      targetId: transaction.id,
+      payload: { reference, adminNotes },
+      amount,
+      reason: adminNotes,
+      initiatorId: admin.id,
     });
+    revalidatePath("/dashboard/admin", "layout");
+    return { pendingApproval: true };
+  }
+
+  try {
+    await performForceRelease(admin.id, transaction, adminNotes);
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Could not force-release" };
   }
@@ -385,42 +475,26 @@ export async function forceReleaseAction(
   return { success: true };
 }
 
-export async function forceRefundAction(
-  _prevState: OverrideState,
-  formData: FormData
-): Promise<OverrideState> {
-  const admin = await getCurrentAdmin();
-  if (!admin) return { error: "Please sign in as an admin" };
-
-  const parsed = overrideSchema.safeParse({
-    reference: formData.get("reference"),
-    adminNotes: formData.get("adminNotes"),
-  });
-  if (!parsed.success) {
-    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
-  }
-  const { reference, adminNotes } = parsed.data;
-
-  const transaction = await prisma.escrowTransaction.findUnique({ where: { reference } });
-  if (!transaction) return { error: "Order not found" };
-
-  try {
-    await prisma.$transaction(async (tx) => {
-      await forceRefundFunds(tx, transaction, adminNotes);
-      await markRefundPending(tx, transaction.id, transaction.totalPaid);
-      await logAdminAction(tx, {
-        adminId: admin.id,
-        action: "FORCE_REFUND",
-        targetType: "EscrowTransaction",
-        targetId: transaction.id,
-        previousValue: { status: transaction.status },
-        newValue: { status: "REFUNDED" },
-        notes: adminNotes,
-      });
+/** The actual effect of a force-refund (DB transition + best-effort Paystack
+ *  call) — see performForceRelease's doc comment for the actingAdminId split. */
+async function performForceRefund(
+  actingAdminId: string,
+  transaction: EscrowTransaction,
+  adminNotes: string
+): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    await forceRefundFunds(tx, transaction, adminNotes);
+    await markRefundPending(tx, transaction.id, transaction.totalPaid);
+    await logAdminAction(tx, {
+      adminId: actingAdminId,
+      action: "FORCE_REFUND",
+      targetType: "EscrowTransaction",
+      targetId: transaction.id,
+      previousValue: { status: transaction.status },
+      newValue: { status: "REFUNDED" },
+      notes: adminNotes,
     });
-  } catch (err) {
-    return { error: err instanceof Error ? err.message : "Could not force-refund" };
-  }
+  });
 
   const refundRef = refundReferenceFor(transaction);
   try {
@@ -433,7 +507,7 @@ export async function forceRefundAction(
     );
   } catch (err) {
     const message = err instanceof Error ? err.message : "Paystack refund call failed";
-    console.error("[forceRefundAction] Paystack refund failed", message);
+    console.error("[performForceRefund] Paystack refund failed", message);
     if (isDuplicateRefundReference(message)) {
       await resolveUnclearRefund(transaction.id, refundRef, transaction.totalPaid, message);
     } else {
@@ -441,6 +515,52 @@ export async function forceRefundAction(
         queueManualRefund(tx, transaction.id, transaction.totalPaid, message)
       );
     }
+  }
+}
+
+export async function forceRefundAction(
+  _prevState: OverrideState,
+  formData: FormData
+): Promise<OverrideState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "FORCE_REFUND");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
+
+  const parsed = overrideSchema.safeParse({
+    reference: formData.get("reference"),
+    adminNotes: formData.get("adminNotes"),
+  });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+  const { reference, adminNotes } = parsed.data;
+
+  const transaction = await prisma.escrowTransaction.findUnique({ where: { reference } });
+  if (!transaction) return { error: "Order not found" };
+
+  const amount = Number(transaction.totalPaid);
+  if (await amountRequiresDualApproval(amount)) {
+    await initiateFinancialApproval(prisma, {
+      actionType: "FORCE_REFUND",
+      targetType: "EscrowTransaction",
+      targetId: transaction.id,
+      payload: { reference, adminNotes },
+      amount,
+      reason: adminNotes,
+      initiatorId: admin.id,
+    });
+    revalidatePath("/dashboard/admin", "layout");
+    return { pendingApproval: true };
+  }
+
+  try {
+    await performForceRefund(admin.id, transaction, adminNotes);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Could not force-refund" };
   }
 
   revalidatePath("/dashboard/admin", "layout");
@@ -454,6 +574,9 @@ export async function forceRefundAction(
 export interface UserActionState {
   error?: string;
   success?: boolean;
+  /** Set instead of success/error when a wallet adjustment crossed the
+   *  dual-approval threshold: nothing executed yet. */
+  pendingApproval?: boolean;
 }
 
 const userIdSchema = z.object({ userId: z.string().min(1) });
@@ -464,6 +587,11 @@ export async function verifyVendorAction(
 ): Promise<UserActionState> {
   const admin = await getCurrentAdmin();
   if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "VERIFY_VENDOR");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
 
   const parsed = userIdSchema.safeParse({ userId: formData.get("userId") });
   if (!parsed.success) return { error: "Invalid user" };
@@ -504,6 +632,11 @@ export async function setCustomFeeAction(
 ): Promise<UserActionState> {
   const admin = await getCurrentAdmin();
   if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "SET_CUSTOM_FEE");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
 
   const parsed = customFeeSchema.safeParse({
     userId: formData.get("userId"),
@@ -550,6 +683,59 @@ const adjustWalletSchema = z.object({
   reason: z.string().min(3, "Add a short reason for this adjustment"),
 });
 
+/** The actual effect of a wallet adjustment — see performForceRelease's doc
+ *  comment for why actingAdminId can differ from the original initiator. */
+async function performWalletAdjustment(
+  actingAdminId: string,
+  userId: string,
+  direction: "CREDIT" | "DEBIT",
+  amount: number,
+  reason: string
+): Promise<void> {
+  const target = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
+
+  await prisma.$transaction(async (tx) => {
+    let updated;
+    if (direction === "DEBIT") {
+      // The balance can move between the read above and this write (a
+      // concurrent withdrawal, another admin adjustment) — guard the
+      // decrement with the same atomic gte check processWithdrawal uses,
+      // instead of trusting the stale `target.walletBalance` read.
+      const guard = await tx.user.updateMany({
+        where: { id: userId, walletBalance: { gte: amount } },
+        data: { walletBalance: { decrement: amount } },
+      });
+      if (guard.count !== 1) {
+        throw new Error("INSUFFICIENT_BALANCE");
+      }
+      updated = await tx.user.findUniqueOrThrow({ where: { id: userId } });
+    } else {
+      updated = await tx.user.update({
+        where: { id: userId },
+        data: { walletBalance: { increment: amount } },
+      });
+    }
+    await tx.ledgerEntry.create({
+      data: {
+        userId,
+        type: direction,
+        amount,
+        balanceAfter: updated.walletBalance,
+        description: `Admin ${direction === "CREDIT" ? "credit" : "debit"}: ${reason}`,
+      },
+    });
+    await logAdminAction(tx, {
+      adminId: actingAdminId,
+      action: direction === "CREDIT" ? "CREDIT_WALLET" : "DEBIT_WALLET",
+      targetType: "User",
+      targetId: userId,
+      previousValue: { walletBalance: target.walletBalance.toString() },
+      newValue: { walletBalance: updated.walletBalance.toString() },
+      notes: reason,
+    });
+  });
+}
+
 /** Manual Naira credit/debit to a user's wallet — distinct from setCustomFeeAction's
  *  percentage-based fee override, so the two are never confused in the UI. */
 export async function adjustWalletAction(
@@ -558,6 +744,11 @@ export async function adjustWalletAction(
 ): Promise<UserActionState> {
   const admin = await getCurrentAdmin();
   if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "WALLET_ADJUSTMENT");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
 
   const parsed = adjustWalletSchema.safeParse({
     userId: formData.get("userId"),
@@ -573,47 +764,22 @@ export async function adjustWalletAction(
   const target = await prisma.user.findUnique({ where: { id: userId } });
   if (!target) return { error: "User not found" };
 
-  try {
-    await prisma.$transaction(async (tx) => {
-      let updated;
-      if (direction === "DEBIT") {
-        // The balance can move between the read above and this write (a
-        // concurrent withdrawal, another admin adjustment) — guard the
-        // decrement with the same atomic gte check processWithdrawal uses,
-        // instead of trusting the stale `target.walletBalance` read.
-        const guard = await tx.user.updateMany({
-          where: { id: userId, walletBalance: { gte: amount } },
-          data: { walletBalance: { decrement: amount } },
-        });
-        if (guard.count !== 1) {
-          throw new Error("INSUFFICIENT_BALANCE");
-        }
-        updated = await tx.user.findUniqueOrThrow({ where: { id: userId } });
-      } else {
-        updated = await tx.user.update({
-          where: { id: userId },
-          data: { walletBalance: { increment: amount } },
-        });
-      }
-      await tx.ledgerEntry.create({
-        data: {
-          userId,
-          type: direction,
-          amount,
-          balanceAfter: updated.walletBalance,
-          description: `Admin ${direction === "CREDIT" ? "credit" : "debit"}: ${reason}`,
-        },
-      });
-      await logAdminAction(tx, {
-        adminId: admin.id,
-        action: direction === "CREDIT" ? "CREDIT_WALLET" : "DEBIT_WALLET",
-        targetType: "User",
-        targetId: userId,
-        previousValue: { walletBalance: target.walletBalance.toString() },
-        newValue: { walletBalance: updated.walletBalance.toString() },
-        notes: reason,
-      });
+  if (await amountRequiresDualApproval(amount)) {
+    await initiateFinancialApproval(prisma, {
+      actionType: "WALLET_ADJUSTMENT",
+      targetType: "User",
+      targetId: userId,
+      payload: { userId, direction, amount, reason },
+      amount,
+      reason,
+      initiatorId: admin.id,
     });
+    revalidatePath("/dashboard/admin", "layout");
+    return { pendingApproval: true };
+  }
+
+  try {
+    await performWalletAdjustment(admin.id, userId, direction, amount, reason);
   } catch (err) {
     if (err instanceof Error && err.message === "INSUFFICIENT_BALANCE") {
       return { error: "Debit amount exceeds the user's wallet balance" };
@@ -637,6 +803,11 @@ export async function suspendUserAction(
 ): Promise<UserActionState> {
   const admin = await getCurrentAdmin();
   if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "SUSPEND_USER");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
 
   const parsed = suspendSchema.safeParse({
     userId: formData.get("userId"),
@@ -678,6 +849,11 @@ export async function unsuspendUserAction(
 ): Promise<UserActionState> {
   const admin = await getCurrentAdmin();
   if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "SUSPEND_USER");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
 
   const parsed = userIdSchema.safeParse({ userId: formData.get("userId") });
   if (!parsed.success) return { error: "Invalid user" };
@@ -751,6 +927,11 @@ export async function updatePlatformConfigAction(
 ): Promise<ConfigState> {
   const admin = await getCurrentAdmin();
   if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "EDIT_PLATFORM_CONFIG");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
 
   const parsed = configSchema.safeParse({
     platformName: formData.get("platformName"),
@@ -878,6 +1059,11 @@ export async function updateAffiliateConfigAction(
 ): Promise<AffiliateConfigState> {
   const admin = await getCurrentAdmin();
   if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "EDIT_PLATFORM_CONFIG");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
 
   const parsed = affiliateConfigSchema.safeParse({
     referralsEnabled: formData.get("referralsEnabled") === "on",
@@ -941,6 +1127,11 @@ export async function resetUserPasswordAction(
 ): Promise<ResetPasswordState> {
   const admin = await getCurrentAdmin();
   if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "RESET_USER_PASSWORD");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
 
   const parsed = userIdSchema.safeParse({ userId: formData.get("userId") });
   if (!parsed.success) return { error: "Invalid user" };
@@ -982,6 +1173,11 @@ export async function approveKycAction(
 ): Promise<KycReviewState> {
   const admin = await getCurrentAdmin();
   if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "APPROVE_KYC");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
 
   const parsed = userIdSchema.safeParse({ userId: formData.get("userId") });
   if (!parsed.success) return { error: "Invalid user" };
@@ -1024,6 +1220,11 @@ export async function rejectKycAction(
 ): Promise<KycReviewState> {
   const admin = await getCurrentAdmin();
   if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "APPROVE_KYC");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
 
   const parsed = kycRejectSchema.safeParse({
     userId: formData.get("userId"),
@@ -1068,6 +1269,11 @@ export async function setSellerKycTierAction(
 ): Promise<UserActionState> {
   const admin = await getCurrentAdmin();
   if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "APPROVE_KYC");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
 
   const parsed = setKycTierSchema.safeParse({
     userId: formData.get("userId"),
@@ -1092,6 +1298,218 @@ export async function setSellerKycTierAction(
       newValue: { kycTier: parsed.data.kycTier },
     });
   });
+
+  revalidatePath("/dashboard/admin", "layout");
+  return { success: true };
+}
+
+// ---------------------------------------------------------------------------
+// Dual approval — Pending Approvals panel
+// ---------------------------------------------------------------------------
+
+/** Runs the real effect for an approved request, dispatched by actionType.
+ *  Each branch reuses the exact same perform* helper the direct (below-
+ *  threshold) code path calls, so approved and immediate execution can
+ *  never diverge in behavior. */
+async function executeApprovedAction(
+  approval: { actionType: string; targetId: string; payload: unknown; reason: string },
+  actingAdminId: string
+): Promise<void> {
+  const payload = approval.payload as Record<string, unknown>;
+
+  switch (approval.actionType) {
+    case "FORCE_RELEASE": {
+      const transaction = await prisma.escrowTransaction.findUnique({
+        where: { id: approval.targetId },
+      });
+      if (!transaction) throw new Error("Order no longer exists");
+      await performForceRelease(actingAdminId, transaction, String(payload.adminNotes ?? approval.reason));
+      return;
+    }
+    case "FORCE_REFUND": {
+      const transaction = await prisma.escrowTransaction.findUnique({
+        where: { id: approval.targetId },
+      });
+      if (!transaction) throw new Error("Order no longer exists");
+      await performForceRefund(actingAdminId, transaction, String(payload.adminNotes ?? approval.reason));
+      return;
+    }
+    case "WALLET_ADJUSTMENT": {
+      const direction = payload.direction === "DEBIT" ? "DEBIT" : "CREDIT";
+      await performWalletAdjustment(
+        actingAdminId,
+        String(payload.userId),
+        direction,
+        Number(payload.amount),
+        String(payload.reason ?? approval.reason)
+      );
+      return;
+    }
+    case "MANUAL_PAYOUT_APPROVAL": {
+      await performMarkPayoutPaid(actingAdminId, String(payload.id ?? approval.targetId));
+      return;
+    }
+    default:
+      throw new Error(`Unknown approval action type: ${approval.actionType}`);
+  }
+}
+
+export interface ApprovalActionState {
+  error?: string;
+  success?: boolean;
+}
+
+const approvalIdSchema = z.object({ approvalId: z.string().min(1) });
+
+const approveSchema = z.object({
+  approvalId: z.string().min(1),
+  totpCode: z.string().min(6, "Enter your 6-digit authenticator code"),
+});
+
+/**
+ * Approves and executes a queued financial request. Requires: a different
+ * admin than the initiator (enforced by claimApprovalForExecution), the
+ * FINANCE/SUPER_ADMIN role, and a FRESH TOTP code checked right here —
+ * being logged in is not enough, every approval re-proves possession of
+ * the authenticator in the moment, and the exact code used can never be
+ * replayed (mfaLastUsedCounter).
+ */
+export async function approveFinancialApprovalAction(
+  _prevState: ApprovalActionState,
+  formData: FormData
+): Promise<ApprovalActionState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "APPROVE_FINANCIAL_APPROVAL");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
+
+  const parsed = approveSchema.safeParse({
+    approvalId: formData.get("approvalId"),
+    totpCode: formData.get("totpCode"),
+  });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+  const { approvalId, totpCode } = parsed.data;
+
+  if (!admin.mfaEnabled || !admin.mfaSecretEncrypted) {
+    return {
+      error: "Enable two-factor authentication in Security Settings before approving financial requests.",
+    };
+  }
+
+  const { allowed } = await checkMfaRateLimit(admin.id);
+  if (!allowed) return { error: "Too many attempts. Please wait a few minutes and try again." };
+
+  const secret = decryptMfaSecret(admin.mfaSecretEncrypted);
+  if (!secret) return { error: "Could not read your authenticator secret. Contact a super admin." };
+
+  const check = verifyTotpCode(secret, totpCode, admin.email, admin.mfaLastUsedCounter);
+  if (!check.valid) return { error: "Incorrect or already-used authenticator code" };
+
+  let approval;
+  try {
+    approval = await claimApprovalForExecution(prisma, approvalId, admin.id);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Could not claim this approval" };
+  }
+
+  // Record the consumed TOTP counter before running the effect, so this
+  // exact code can never be replayed even if execution below fails.
+  await prisma.user.update({
+    where: { id: admin.id },
+    data: { mfaLastUsedCounter: check.usedCounter },
+  });
+
+  try {
+    await executeApprovedAction(approval, admin.id);
+    await markApprovalExecuted(prisma, approval.id);
+  } catch (err) {
+    console.error("[approveFinancialApprovalAction] Execution failed", err);
+    return {
+      error:
+        "Approved, but execution failed — this is safe to retry from Pending Approvals with a fresh code.",
+    };
+  }
+
+  await logAdminAction(prisma, {
+    adminId: admin.id,
+    action: `APPROVE_${approval.actionType}`,
+    targetType: approval.targetType,
+    targetId: approval.targetId,
+    previousValue: { status: "PENDING", initiatorId: approval.initiatorId },
+    newValue: { status: "EXECUTED" },
+    notes: approval.reason,
+  });
+
+  revalidatePath("/dashboard/admin", "layout");
+  return { success: true };
+}
+
+const rejectApprovalSchema = z.object({
+  approvalId: z.string().min(1),
+  note: z.string().min(3, "Add a short reason for rejecting this request"),
+});
+
+export async function rejectFinancialApprovalAction(
+  _prevState: ApprovalActionState,
+  formData: FormData
+): Promise<ApprovalActionState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "APPROVE_FINANCIAL_APPROVAL");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
+
+  const parsed = rejectApprovalSchema.safeParse({
+    approvalId: formData.get("approvalId"),
+    note: formData.get("note"),
+  });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+
+  try {
+    await rejectFinancialApproval(prisma, parsed.data.approvalId, admin.id, parsed.data.note);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Could not reject this request" };
+  }
+
+  await logAdminAction(prisma, {
+    adminId: admin.id,
+    action: "REJECT_FINANCIAL_APPROVAL",
+    targetType: "FinancialApproval",
+    targetId: parsed.data.approvalId,
+    notes: parsed.data.note,
+  });
+
+  revalidatePath("/dashboard/admin", "layout");
+  return { success: true };
+}
+
+/** The original initiator can withdraw their own request while it is still
+ *  PENDING — distinct from rejectFinancialApprovalAction, which is a
+ *  second admin declining it. */
+export async function cancelFinancialApprovalAction(
+  _prevState: ApprovalActionState,
+  formData: FormData
+): Promise<ApprovalActionState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+
+  const parsed = approvalIdSchema.safeParse({ approvalId: formData.get("approvalId") });
+  if (!parsed.success) return { error: "Invalid request" };
+
+  try {
+    await cancelFinancialApproval(prisma, parsed.data.approvalId, admin.id);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Could not cancel this request" };
+  }
 
   revalidatePath("/dashboard/admin", "layout");
   return { success: true };

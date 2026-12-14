@@ -52,6 +52,9 @@ jobs:
       - name: Prisma generate
         run: npx prisma generate
 
+      - name: Validate schema.prisma
+        run: npx prisma validate
+
       - name: Push schema to the disposable CI database
         run: npx prisma db push --skip-generate
 
@@ -64,5 +67,13 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Security & financial-integrity regression tests
+      - name: MFA / admin-role / dual-approval unit tests (no database required)
+        run: node scripts/mfa-security-tests.js
+
+      - name: Security & financial-integrity regression tests (disposable CI database only)
+        # DATABASE_URL above already points at this job's throwaway Postgres
+        # service container (host "localhost"), which the script's own
+        # host-allowlist check (scripts/security-audit-tests.js) accepts
+        # automatically under CI=true — GitHub Actions sets CI=true for every
+        # job. It is never pointed at the real Supabase project here.
         run: node scripts/security-audit-tests.js

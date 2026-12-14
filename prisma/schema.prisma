@@ -15,6 +15,33 @@ enum Role {
   ADMIN
 }
 
+// Sub-role for ADMIN users, least-privilege. Null on an existing admin row
+// means "pre-dates role separation" and MUST be treated as SUPER_ADMIN by
+// effectiveAdminRole() in src/lib/adminRoles.ts — a deliberate migration-
+// safety default so rolling this out can never lock out the only admin.
+// Explicitly assign real roles after deploy.
+enum AdminRole {
+  SUPER_ADMIN
+  FINANCE_ADMIN
+  SUPPORT_ADMIN
+  COMPLIANCE_ADMIN
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXPIRED
+  EXECUTED
+}
+
+enum ApprovalActionType {
+  FORCE_RELEASE
+  FORCE_REFUND
+  WALLET_ADJUSTMENT
+  MANUAL_PAYOUT_APPROVAL
+}
+
 enum KYCStatus {
   NONE
   PENDING
@@ -45,24 +72,24 @@ enum EscrowStatus {
 }
 
 model User {
-  id                           String    @id @default(cuid())
-  email                        String    @unique
-  phone                        String    @unique
+  id                           String     @id @default(cuid())
+  email                        String     @unique
+  phone                        String     @unique
   passwordHash                 String
   fullName                     String
   businessName                 String?
-  role                         Role      @default(BUYER)
+  role                         Role       @default(BUYER)
   emailVerifiedAt              DateTime? // set once the mandatory sign-up OTP (or, pre-feature, a backfilled createdAt) is verified
   signupOtpHash                String? // scrypt hash of the current 6-digit sign-up OTP, if one is outstanding
   signupOtpExpiresAt           DateTime?
-  signupOtpAttempts            Int       @default(0) // wrong tries against the current signupOtpHash; hits 5 -> hash voided, a fresh code is required
-  vendorSlug                   String?   @unique // auto-generated public storefront slug, e.g. "gloria-clothing-line"
+  signupOtpAttempts            Int        @default(0) // wrong tries against the current signupOtpHash; hits 5 -> hash voided, a fresh code is required
+  vendorSlug                   String?    @unique // auto-generated public storefront slug, e.g. "gloria-clothing-line"
   storeBio                     String? // optional short bio shown on the public /v/[slug] storefront header
   storeLocation                String? // optional e.g. "Lekki Phase 1, Lagos", shown on the public storefront header
-  metaPageId                   String?   @unique // Meta (Facebook Page / Instagram Business) id this seller's auto-reply webhook events are matched against
+  metaPageId                   String?    @unique // Meta (Facebook Page / Instagram Business) id this seller's auto-reply webhook events are matched against
   metaPageAccessToken          String? // Page Access Token the seller generated in Meta Business Suite, used to post public replies/private DMs
-  kycStatus                    KYCStatus @default(NONE) // NONE/PENDING/APPROVED/REJECTED for the Tier 2/3 verification workflow below
-  kycTier                      Int       @default(1) // 1 = unverified default, 2 = NIN/BVN verified, 3 = CAC business verified
+  kycStatus                    KYCStatus  @default(NONE) // NONE/PENDING/APPROVED/REJECTED for the Tier 2/3 verification workflow below
+  kycTier                      Int        @default(1) // 1 = unverified default, 2 = NIN/BVN verified, 3 = CAC business verified
   kycIdType                    String? // "NIN" | "BVN" | "CAC" — whichever the seller's pending/approved submission used
   kycIdNumber                  String?
   kycDocumentUrl               String?
@@ -73,27 +100,38 @@ model User {
   accountNumber                String?
   accountName                  String?
   paystackRecipientCode        String?
-  walletBalance                Decimal   @default(0.00) @db.Decimal(12, 2)
-  isSuspended                  Boolean   @default(false)
+  walletBalance                Decimal    @default(0.00) @db.Decimal(12, 2)
+  isSuspended                  Boolean    @default(false)
   suspendedReason              String?
-  isVerifiedVendor             Boolean   @default(false)
+  isVerifiedVendor             Boolean    @default(false)
   customFeePercent             Float? // VIP/partner override of PlatformConfig.escrowFeePercent for this seller
-  referralCode                 String?   @unique // lazily generated the first time this seller opens Refer & Earn
+  referralCode                 String?    @unique // lazily generated the first time this seller opens Refer & Earn
   referredById                 String? // another User.id, if this account signed up via a ?ref=CODE referral link
-  referredBy                   User?     @relation("Referrals", fields: [referredById], references: [id])
-  referrals                    User[]    @relation("Referrals")
-  passwordResetToken           String?   @unique // legacy plaintext column, no longer written — kept only so any pre-migration row with a still-live token keeps working; see passwordResetTokenHash
-  passwordResetTokenHash       String?   @unique // sha256 of the reset token actually sent to the user; the raw token itself is never stored
+  referredBy                   User?      @relation("Referrals", fields: [referredById], references: [id])
+  referrals                    User[]     @relation("Referrals")
+  passwordResetToken           String?    @unique // legacy plaintext column, no longer written — kept only so any pre-migration row with a still-live token keeps working; see passwordResetTokenHash
+  passwordResetTokenHash       String?    @unique // sha256 of the reset token actually sent to the user; the raw token itself is never stored
   passwordResetExpiresAt       DateTime?
   withdrawalOtpHash            String? // scrypt hash of the current 6-digit withdrawal OTP, if one is outstanding
   withdrawalOtpExpiresAt       DateTime?
-  withdrawalOtpAttempts        Int       @default(0) // wrong tries against the current withdrawalOtpHash; hits 5 -> hash voided, a fresh code is required
+  withdrawalOtpAttempts        Int        @default(0) // wrong tries against the current withdrawalOtpHash; hits 5 -> hash voided, a fresh code is required
   // Bumped on password reset / admin suspend to instantly invalidate every
   // existing signed session cookie for this account (see src/lib/session.ts)
   // — the HMAC session token embeds the value it was issued with, so a
   // mismatch against the current column means "revoked", even though the
   // signature itself is still cryptographically valid.
-  sessionVersion               Int       @default(0)
+  sessionVersion               Int        @default(0)
+  // Admin-only: TOTP MFA. Secret is encrypted (not hashed) because
+  // verification needs it back in raw form to run otpauth's validate().
+  // adminRole null = SUPER_ADMIN-equivalent, see the enum's own comment.
+  adminRole                    AdminRole?
+  mfaSecretEncrypted           String?
+  mfaEnabled                   Boolean    @default(false)
+  mfaEnrolledAt                DateTime?
+  // Last TOTP counter (30s step index) accepted for this admin, so a
+  // captured/replayed code can never be used a second time within its
+  // validity window. Null until the first successful verification.
+  mfaLastUsedCounter           Int?
   // AES-256-GCM ciphertext of the seller's submitted NIN/BVN/CAC number —
   // kycIdNumber (plaintext) is legacy and no longer written; kept only for
   // any pre-migration row until it is backfilled and dropped.
@@ -101,14 +139,15 @@ model User {
   // AES-256-GCM ciphertext of the seller's Meta Page Access Token —
   // metaPageAccessToken (plaintext) is legacy and no longer written.
   metaPageAccessTokenEncrypted String?
-  createdAt                    DateTime  @default(now())
-  updatedAt                    DateTime  @updatedAt
+  createdAt                    DateTime   @default(now())
+  updatedAt                    DateTime   @updatedAt
 
   sales          EscrowTransaction[] @relation("SellerTransactions")
   purchases      EscrowTransaction[] @relation("BuyerTransactions")
   payoutRequests PayoutRequest[]
   productLinks   ProductLink[]
   autoReplyRules AutoReplyRule[]
+  recoveryCodes  AdminRecoveryCode[]
 
   @@index([referredById])
   @@map("users")
@@ -383,6 +422,13 @@ model PlatformConfig {
   defaultDepositPercent          Int     @default(20) // pre-selected deposit % when a seller enables Deposit mode
   announcementBanner             String?
 
+  // Dual-approval for sensitive financial actions (force-release, force-
+  // refund, large wallet adjustments, manual payout approval). Amounts at or
+  // above this threshold require a second, different admin's approval; a
+  // pending request not approved within the expiry is never executed.
+  dualApprovalThresholdKobo Int @default(50000000) // ₦500,000.00
+  dualApprovalExpiryHours   Int @default(24)
+
   // Photo-evidence integrity checks (dispatch/buyer-proof/dispute uploads) —
   // see src/lib/photoEvidence.ts. KYC documents (ID/CAC photos) are exempt:
   // these checks exist to keep dispute evidence trustworthy, not to police
@@ -456,4 +502,50 @@ model AdminAuditLog {
   @@index([adminId])
   @@index([targetType, targetId])
   @@map("admin_audit_logs")
+}
+
+// Admin MFA recovery codes: one-time, scrypt-hashed (reuses password.ts —
+// these bypass MFA entirely, so they get the slower, password-grade
+// hasher, not the sha256 one used for short-TTL OTPs). Shown once at
+// enrollment/reset and never again; usedAt is set the moment one is spent.
+model AdminRecoveryCode {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id])
+  codeHash  String
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+  @@map("admin_recovery_codes")
+}
+
+// Two-person approval for sensitive financial actions. One admin initiates,
+// a DIFFERENT admin approves; initiatorId == approverId is rejected at the
+// application layer (see src/lib/dualApproval.ts). Execution happens at
+// most once, inside the same prisma.$transaction() that flips status to
+// EXECUTED, guarded by an atomic updateMany(status: PENDING -> ...) so a
+// race between two approvers (or a retry) can never run the action twice.
+model FinancialApproval {
+  id            String             @id @default(cuid())
+  actionType    ApprovalActionType
+  targetType    String // "EscrowTransaction" | "User" | "PayoutRequest"
+  targetId      String
+  payload       Json // action-specific parameters (e.g. { amountKobo, reason })
+  amount        Decimal?           @db.Decimal(12, 2)
+  reason        String
+  initiatorId   String
+  approverId    String?
+  status        ApprovalStatus     @default(PENDING)
+  createdAt     DateTime           @default(now())
+  expiresAt     DateTime
+  approvedAt    DateTime?
+  executedAt    DateTime?
+  rejectedAt    DateTime?
+  rejectionNote String?
+
+  @@index([status])
+  @@index([initiatorId])
+  @@index([targetType, targetId])
+  @@map("financial_approvals")
 }

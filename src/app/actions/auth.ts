@@ -5,7 +5,7 @@ import { randomBytes } from "crypto";
 import { redirect } from "next/navigation";
 import { Prisma, type User } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { createSession, destroySession, bumpSessionVersion } from "@/lib/session";
+import { createSession, createPendingMfaSession, destroySession, bumpSessionVersion } from "@/lib/session";
 import { hashPassword, verifyPassword } from "@/lib/password";
 import { getPlatformConfig, type PlatformConfig } from "@/lib/config";
 import { sendPasswordResetLink, sendSignupOtp } from "@/lib/notify";
@@ -576,6 +576,17 @@ export async function adminLoginAction(
   if (!valid) return { error: "Incorrect password" };
 
   await clearRateLimit(emailBucket("admin-login", parsed.data.email));
+
+  // MFA-enrolled admins only get a password-verified "pending" session —
+  // it grants no dashboard access until a TOTP/recovery code is also
+  // verified at /admin/mfa/verify. Admins who have never enrolled (every
+  // admin that pre-dates this feature) log in exactly as before, so this
+  // can never lock out the only administrator.
+  if (user.mfaEnabled) {
+    await createPendingMfaSession(user.id);
+    redirect("/admin/mfa/verify");
+  }
+
   await createSession(user.id);
   redirect("/dashboard/admin");
 }

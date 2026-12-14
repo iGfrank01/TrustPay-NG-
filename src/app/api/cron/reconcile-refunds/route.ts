@@ -12,6 +12,7 @@ import {
   queueManualRefund,
   refundReferenceFor,
 } from "@/lib/refund";
+import { expireStaleApprovals } from "@/lib/dualApproval";
 
 /**
  * Full Paystack reconciliation sweep — compares internal records against
@@ -193,12 +194,16 @@ async function runReconciliation(authHeader: string | null) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const [crashedRefunds, unconfirmedRefunds, unconfirmedPayouts, unfundedOrders] =
+  const [crashedRefunds, unconfirmedRefunds, unconfirmedPayouts, unfundedOrders, expiredApprovals] =
     await Promise.all([
       reconcileCrashedRefunds(),
       reconcileUnconfirmedRefunds(),
       reconcileUnconfirmedPayouts(),
       reconcileUnfundedOrders(),
+      // Section 5: dual-approval requests nobody acted on in time — a
+      // forgotten FORCE_RELEASE/FORCE_REFUND/WALLET_ADJUSTMENT/payout
+      // approval must never remain executable indefinitely.
+      expireStaleApprovals(prisma),
     ]);
 
   return NextResponse.json({
@@ -206,6 +211,7 @@ async function runReconciliation(authHeader: string | null) {
     unconfirmedRefunds,
     unconfirmedPayouts,
     unfundedOrders,
+    expiredApprovals,
   });
 }
 

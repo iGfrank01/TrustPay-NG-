@@ -1,12 +1,14 @@
 import Link from "next/link";
-import { TrendingUp, Wallet, Lock, Users as UsersIcon, AlertTriangle, Receipt, BadgeCheck, Banknote } from "lucide-react";
+import { TrendingUp, Wallet, Lock, Users as UsersIcon, AlertTriangle, Receipt, BadgeCheck, Banknote, ShieldCheck } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { formatNaira } from "@/lib/money";
 import { getSignedProofUrl, getSignedProofUrls } from "@/lib/supabase";
+import { getCurrentAdmin } from "@/lib/session";
 import { Kpi } from "@/components/admin/Kpi";
 import { DisputeCard } from "./DisputeCard";
 import { PayoutRequestCard } from "./PayoutRequestCard";
 import { RefundRequestCard } from "./RefundRequestCard";
+import { PendingApprovalCard } from "./PendingApprovalCard";
 
 const FUNDED_OR_LATER = new Set([
   "FUNDED",
@@ -24,6 +26,8 @@ const ACTIVE_ESCROW_STATUSES = new Set([
 ]);
 
 export default async function AdminOverviewPage() {
+  const admin = await getCurrentAdmin();
+
   const [
     transactions,
     pendingPayouts,
@@ -33,6 +37,7 @@ export default async function AdminOverviewPage() {
     sellerCount,
     buyerCount,
     pendingKyc,
+    pendingApprovalsRaw,
   ] = await Promise.all([
       prisma.escrowTransaction.findMany({
         select: {
@@ -77,7 +82,35 @@ export default async function AdminOverviewPage() {
         where: { kycStatus: "PENDING" },
         orderBy: { kycSubmittedAt: "asc" },
       }),
+      prisma.financialApproval.findMany({
+        where: { status: "PENDING" },
+        orderBy: { createdAt: "asc" },
+      }),
     ]);
+
+  const initiatorIds = [...new Set(pendingApprovalsRaw.map((a) => a.initiatorId))];
+  const initiators = initiatorIds.length
+    ? await prisma.user.findMany({
+        where: { id: { in: initiatorIds } },
+        select: { id: true, email: true, fullName: true },
+      })
+    : [];
+  const initiatorById = new Map(initiators.map((u) => [u.id, u]));
+
+  const pendingApprovals = pendingApprovalsRaw.map((a) => {
+    const initiator = initiatorById.get(a.initiatorId);
+    return {
+      id: a.id,
+      actionType: a.actionType,
+      targetType: a.targetType,
+      amount: (a.amount ?? 0).toString(),
+      reason: a.reason,
+      initiatorLabel: initiator ? `${initiator.fullName} (${initiator.email})` : a.initiatorId,
+      createdAt: a.createdAt.toISOString(),
+      expiresAt: a.expiresAt.toISOString(),
+      isOwnRequest: admin ? a.initiatorId === admin.id : false,
+    };
+  });
 
   const disputedOrdersRaw = await prisma.escrowTransaction.findMany({
     where: { status: "DISPUTED", dispute: { isNot: null } },
@@ -221,6 +254,25 @@ export default async function AdminOverviewPage() {
           />
         </div>
       </div>
+
+      <section>
+        <h2 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+          <ShieldCheck className="h-4 w-4 text-amber-500" />
+          Pending Financial Approvals
+        </h2>
+        <p className="mt-1 text-xs text-slate-500">
+          Above the dual-approval threshold — a different admin must approve with a fresh
+          authenticator code before these execute.
+        </p>
+        <div className="mt-3 space-y-3">
+          {pendingApprovals.length === 0 && (
+            <p className="text-sm text-slate-500">No pending approvals.</p>
+          )}
+          {pendingApprovals.map((a) => (
+            <PendingApprovalCard key={a.id} approval={a} />
+          ))}
+        </div>
+      </section>
 
       <section>
         <h2 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">

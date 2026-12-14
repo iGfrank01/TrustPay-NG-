@@ -14,6 +14,7 @@ import {
   Share2,
   SlidersHorizontal,
   ScrollText,
+  KeyRound,
 } from "lucide-react";
 import { adminLogoutAction } from "@/app/actions/auth";
 
@@ -32,6 +33,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/dashboard/admin/affiliates", label: "Affiliate & Referrals", icon: Share2 },
   { href: "/dashboard/admin/config", label: "Platform & Fee Config", icon: SlidersHorizontal },
   { href: "/dashboard/admin/audit", label: "Security Audit Log", icon: ScrollText },
+  { href: "/dashboard/admin/security", label: "Security Settings", icon: KeyRound },
 ];
 
 function NavLinks({

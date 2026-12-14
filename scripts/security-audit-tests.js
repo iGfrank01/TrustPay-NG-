@@ -1,10 +1,23 @@
 /**
- * Stage-2 security/financial-integrity audit — automated regression tests.
+ * Stage-2 security/financial-integrity audit — automated regression tests
+ * that write disposable rows to a real Postgres database.
  *
- * Runs against the REAL Supabase database (the same one `.env`'s
- * DATABASE_URL points at), using disposable rows created and deleted by
- * this script. No real money moves and no real Paystack API calls are made
- * anywhere in this file.
+ * DEV AND PRODUCTION CURRENTLY SHARE ONE SUPABASE PROJECT. There is no
+ * connection-string pattern that can tell dev and prod apart by label —
+ * they are the literal same database, so this script never trusts a label
+ * ("TEST_DATABASE_URL" vs "DATABASE_URL") by itself. Provisioning a
+ * genuinely separate test project was attempted in this session and
+ * blocked by the platform's own tool-permission classifier. Per explicit
+ * instruction, this script FAILS CLOSED instead: it inspects the actual
+ * resolved connection host and refuses to run unless that host is a known
+ * local/disposable one (localhost, 127.0.0.1, or the `postgres` Docker
+ * service name used by CI's throwaway container) — never a Supabase host,
+ * whatever environment variable the URL came from. In CI, where
+ * DATABASE_URL already points at a fresh per-run Postgres container, that
+ * is sufficient and TEST_DATABASE_URL needs no extra configuration. Locally
+ * (or anywhere else), TEST_DATABASE_URL must be set explicitly to a
+ * separate, local/isolated database — see scripts/mfa-security-tests.js
+ * for tests that need no database at all and can always be run safely.
  *
  * Why plain Node + `require("@prisma/client")` instead of importing the
  * actual TypeScript modules (`src/lib/flows.ts`, `src/lib/secretCodec.ts`,
@@ -17,13 +30,68 @@
  * code — cross-check against the cited file:line on any failure, and
  * prefer a real TS-based test runner once one exists in this repo.
  *
- * Usage:  node --env-file=.env scripts/security-audit-tests.js
+ * Usage:  TEST_DATABASE_URL="postgresql://...isolated-test-db..." node scripts/security-audit-tests.js
  */
 
 const crypto = require("crypto");
 const { PrismaClient } = require("@prisma/client");
 
-const prisma = new PrismaClient();
+const SAFE_HOSTS = new Set(["localhost", "127.0.0.1", "postgres"]);
+
+function hostOf(connectionString) {
+  try {
+    return new URL(connectionString).hostname;
+  } catch {
+    return null;
+  }
+}
+
+function resolveSafeTestDatabaseUrl() {
+  const databaseUrl = process.env.DATABASE_URL;
+  const testDatabaseUrl = process.env.TEST_DATABASE_URL;
+
+  // CI's disposable per-run Postgres service container: DATABASE_URL is
+  // already isolated, never the shared Supabase project — see ci.yml.
+  if (process.env.CI && databaseUrl && SAFE_HOSTS.has(hostOf(databaseUrl))) {
+    return databaseUrl;
+  }
+
+  if (!testDatabaseUrl) {
+    console.error(
+      "[FAIL CLOSED] TEST_DATABASE_URL is not set. Dev and production currently share " +
+        "one Supabase project, so this script refuses to guess which database " +
+        "DATABASE_URL points at. Set TEST_DATABASE_URL to a separate, local/isolated " +
+        "database, or run scripts/mfa-security-tests.js instead, which needs no database."
+    );
+    process.exit(1);
+  }
+  const host = hostOf(testDatabaseUrl);
+  if (!SAFE_HOSTS.has(host)) {
+    console.error(
+      `[FAIL CLOSED] TEST_DATABASE_URL's host ("${host}") is not a recognized local/` +
+        'isolated database host (expected "localhost", "127.0.0.1", or "postgres"). ' +
+        "Refusing to run write tests against anything that looks like a hosted " +
+        "(e.g. Supabase) database, to protect against it being the shared prod/dev project."
+    );
+    process.exit(1);
+  }
+  if (databaseUrl && testDatabaseUrl === databaseUrl && !process.env.CI) {
+    console.error(
+      "[FAIL CLOSED] TEST_DATABASE_URL is identical to DATABASE_URL outside of CI. " +
+        "Point TEST_DATABASE_URL at a genuinely separate local database."
+    );
+    process.exit(1);
+  }
+  return testDatabaseUrl;
+}
+
+const SAFE_DATABASE_URL = resolveSafeTestDatabaseUrl();
+
+// Explicit datasource override — this must connect to the host validated
+// above and nowhere else, regardless of what DATABASE_URL is set to in .env.
+const prisma = new PrismaClient({
+  datasources: { db: { url: SAFE_DATABASE_URL } },
+});
 
 // ---------------------------------------------------------------------------
 // Section 1: primitives mirrored from the real modules they test

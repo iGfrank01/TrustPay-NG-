@@ -163,6 +163,12 @@ export function TransactionRow({ order }: { order: TransactionView }) {
             {releaseState.error && (
               <p className="text-xs text-rose-600">{releaseState.error}</p>
             )}
+            {releaseState.pendingApproval && (
+              <p className="text-xs font-medium text-amber-700">
+                Above the dual-approval threshold — queued for a second admin to approve in
+                Pending Approvals.
+              </p>
+            )}
           </form>
 
           <form
@@ -184,6 +190,12 @@ export function TransactionRow({ order }: { order: TransactionView }) {
             </SubmitButton>
             {refundState.error && (
               <p className="text-xs text-rose-600">{refundState.error}</p>
+            )}
+            {refundState.pendingApproval && (
+              <p className="text-xs font-medium text-amber-700">
+                Above the dual-approval threshold — queued for a second admin to approve in
+                Pending Approvals.
+              </p>
             )}
           </form>
         </div>

@@ -4,6 +4,8 @@ import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import { SESSION_COOKIE, signSession, verifySession } from "@/lib/session-core";
 
+const MFA_PENDING_COOKIE_MAX_AGE_SECONDS = 60 * 10; // matches session-core's MAX_MFA_PENDING_AGE_MS
+
 /**
  * Minimal signed-cookie session for sellers, standing in for the Auth.js v5 /
  * Clerk integration named in the tech stack until that phase is built. Buyers
@@ -34,6 +36,47 @@ export async function createSession(userId: string) {
 export async function destroySession() {
   const store = await cookies();
   store.delete(SESSION_COOKIE);
+}
+
+/** Issued the instant an admin's password verifies, when that admin has MFA
+ *  enabled — proves nothing more than "the password was correct"; every
+ *  protected route treats this exactly like no session until the matching
+ *  TOTP/recovery code check replaces it with createSession's full session. */
+export async function createPendingMfaSession(userId: string) {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { sessionVersion: true },
+  });
+
+  const store = await cookies();
+  store.set(SESSION_COOKIE, await signSession(userId, user?.sessionVersion ?? 0, "mfa_pending"), {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: MFA_PENDING_COOKIE_MAX_AGE_SECONDS,
+  });
+}
+
+/** Reads back a pending-MFA session — used only by the MFA-verify step to
+ *  learn which account is completing login. Returns null for a missing,
+ *  expired, revoked, or already-"full" token: this must never be usable as
+ *  a substitute for a real session anywhere else. */
+export async function getPendingMfaUserId(): Promise<string | null> {
+  const store = await cookies();
+  const token = store.get(SESSION_COOKIE)?.value;
+  if (!token) return null;
+  const payload = await verifySession(token);
+  if (!payload || payload.purpose !== "mfa_pending") return null;
+
+  const user = await prisma.user.findUnique({
+    where: { id: payload.userId },
+    select: { sessionVersion: true, role: true },
+  });
+  if (!user || user.role !== "ADMIN") return null;
+  if (user.sessionVersion !== payload.sessionVersion) return null;
+
+  return payload.userId;
 }
 
 /** Increments this user's sessionVersion, instantly invalidating every
@@ -67,7 +110,7 @@ export const getCurrentSeller = cache(async function getCurrentSeller() {
   const token = store.get(SESSION_COOKIE)?.value;
   if (!token) return null;
   const payload = await verifySession(token);
-  if (!payload) return null;
+  if (!payload || payload.purpose !== "full") return null;
 
   const user = await prisma.user.findUnique({ where: { id: payload.userId } });
   if (!user || user.role !== "SELLER") return null;
@@ -81,7 +124,9 @@ export const getCurrentAdmin = cache(async function getCurrentAdmin() {
   const token = store.get(SESSION_COOKIE)?.value;
   if (!token) return null;
   const payload = await verifySession(token);
-  if (!payload) return null;
+  // A "mfa_pending" token proves only that the password was correct — it
+  // must never be accepted here, or MFA would be purely cosmetic.
+  if (!payload || payload.purpose !== "full") return null;
 
   const user = await prisma.user.findUnique({ where: { id: payload.userId } });
   if (!user || user.role !== "ADMIN") return null;
