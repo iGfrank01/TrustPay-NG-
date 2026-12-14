@@ -18,20 +18,54 @@ const REASON_LABEL: Record<string, string> = {
   OTHER: "Other",
 };
 
+interface EvidenceMetaView {
+  uploaderRole: string;
+  uploadedAt: string;
+  sha256: string;
+  exifCapturedAt: string | null;
+  exifDeviceModel: string | null;
+  flags: string[];
+}
+
+const FLAG_LABEL: Record<string, string> = {
+  NO_CAMERA_METADATA: "No camera metadata (possible gallery pick)",
+  MISSING_CAPTURE_DATE: "No capture date found on photo",
+  STALE_CAPTURE_DATE: "Photo's capture date is unusually old",
+};
+
+function EvidenceMeta({ meta }: { meta: EvidenceMetaView | null }) {
+  if (!meta) return null;
+  return (
+    <div className="mt-1 space-y-0.5 text-[11px] text-slate-400">
+      <p>Uploaded {new Date(meta.uploadedAt).toLocaleString("en-NG")} by {meta.uploaderRole === "ADMIN" ? "Admin" : meta.uploaderRole === "BUYER" ? "Buyer" : "Seller"}</p>
+      <p>
+        Captured {meta.exifCapturedAt ? new Date(meta.exifCapturedAt).toLocaleString("en-NG") : "unknown"}
+        {meta.exifDeviceModel ? ` · ${meta.exifDeviceModel}` : ""}
+      </p>
+      <p className="font-mono">sha256 {meta.sha256.slice(0, 16)}…</p>
+      {meta.flags.length > 0 && (
+        <p className="text-amber-600">
+          ⚑ {meta.flags.map((f) => FLAG_LABEL[f] ?? f).join(", ")}
+        </p>
+      )}
+    </div>
+  );
+}
+
 interface DisputeCardProps {
   reference: string;
   title: string;
   itemAmount: string;
   deliveryFee: string;
   sellerName: string;
-  dispatchProofUrl: string | null;
+  dispatchProof: { url: string; meta: EvidenceMetaView | null } | null;
   buyerBankName: string | null;
   buyerAccountNumber: string | null;
   buyerAccountName: string | null;
   dispute: {
     reason: string;
     description: string;
-    evidenceUrls: string[];
+    evidence: { url: string; meta: EvidenceMetaView | null }[];
   };
 }
 
@@ -41,7 +75,7 @@ export function DisputeCard({
   itemAmount,
   deliveryFee,
   sellerName,
-  dispatchProofUrl,
+  dispatchProof,
   buyerBankName,
   buyerAccountNumber,
   buyerAccountName,
@@ -89,15 +123,18 @@ export function DisputeCard({
           <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
             Seller&apos;s dispatch proof
           </p>
-          {dispatchProofUrl ? (
-            <a
-              href={dispatchProofUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="mt-1 block text-sm text-brand underline"
-            >
-              View dispatch proof
-            </a>
+          {dispatchProof ? (
+            <>
+              <a
+                href={dispatchProof.url}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-1 block text-sm text-brand underline"
+              >
+                View dispatch proof
+              </a>
+              <EvidenceMeta meta={dispatchProof.meta} />
+            </>
           ) : (
             <p className="mt-1 text-sm text-slate-400">None attached</p>
           )}
@@ -106,18 +143,19 @@ export function DisputeCard({
           <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
             Buyer&apos;s evidence
           </p>
-          {dispute.evidenceUrls.length > 0 ? (
-            <ul className="mt-1 space-y-1">
-              {dispute.evidenceUrls.map((url) => (
-                <li key={url}>
+          {dispute.evidence.length > 0 ? (
+            <ul className="mt-1 space-y-2">
+              {dispute.evidence.map((item, i) => (
+                <li key={item.url}>
                   <a
-                    href={url}
+                    href={item.url}
                     target="_blank"
                     rel="noreferrer"
                     className="text-sm text-brand underline"
                   >
-                    View evidence
+                    View evidence {i + 1}
                   </a>
+                  <EvidenceMeta meta={item.meta} />
                 </li>
               ))}
             </ul>

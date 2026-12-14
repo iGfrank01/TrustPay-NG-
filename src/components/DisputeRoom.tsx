@@ -132,8 +132,13 @@ export function DisputeRoom({
           type="file"
           name="evidence"
           accept="image/*,video/mp4,video/quicktime"
+          capture="environment"
           className="block w-full text-xs text-slate-600"
         />
+        <p className="text-[11px] text-slate-500">
+          Attach a real, live photo if you have counter-evidence — reused or
+          screenshotted photos are rejected automatically.
+        </p>
         {messageState.error && (
           <p className="text-xs text-rose-600">{messageState.error}</p>
         )}

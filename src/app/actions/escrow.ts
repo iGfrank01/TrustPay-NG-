@@ -444,7 +444,7 @@ export async function markDispatchedAction(
 
   let dispatchProofUrl: string;
   try {
-    dispatchProofUrl = await saveDispatchProof(file, reference);
+    dispatchProofUrl = await saveDispatchProof(file, reference, transaction.id);
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Upload failed" };
   }
@@ -541,7 +541,7 @@ export async function buyerAuthorizeReleaseAction(
       };
     }
     try {
-      buyerProofUrl = await saveBuyerReceiptProof(file, reference);
+      buyerProofUrl = await saveBuyerReceiptProof(file, reference, transaction.id);
     } catch (err) {
       return { error: err instanceof Error ? err.message : "Upload failed" };
     }
@@ -738,7 +738,12 @@ export async function raiseDisputeAction(
   if (files.length === 0) {
     return { error: "Please attach at least one photo or video as evidence" };
   }
-  const evidenceUrls = await saveDisputeEvidence(files, reference);
+  let evidenceUrls: string[];
+  try {
+    evidenceUrls = await saveDisputeEvidence(files, reference, transaction.id, "BUYER");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Upload failed" };
+  }
 
   try {
     await prisma.$transaction((tx) =>
@@ -832,8 +837,12 @@ export async function postDisputeMessageAction(
   const file = formData.get("evidence");
   let evidenceUrl: string | null = null;
   if (file instanceof File && file.size > 0) {
-    const [url] = await saveDisputeEvidence([file], reference);
-    evidenceUrl = url ?? null;
+    try {
+      const [url] = await saveDisputeEvidence([file], reference, transaction.id, senderRole);
+      evidenceUrl = url ?? null;
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : "Upload failed" };
+    }
   }
 
   await prisma.disputeMessage.create({

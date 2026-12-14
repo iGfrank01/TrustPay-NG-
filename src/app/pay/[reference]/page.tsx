@@ -7,6 +7,7 @@ import { verifyPaymentOnRedirect } from "@/lib/verify-redirect";
 import { getPlatformConfig } from "@/lib/config";
 import { getAppOrigin } from "@/lib/url";
 import { getCurrentSeller } from "@/lib/session";
+import { getSignedProofUrl, getSignedProofUrls } from "@/lib/supabase";
 import { listBanks, type BankListItem } from "@/lib/paystack";
 import { OrderPageHeader } from "@/components/OrderPageHeader";
 import { SellerConversionCard } from "@/components/SellerConversionCard";
@@ -69,6 +70,33 @@ export default async function PayPage({
       // Paystack key not configured yet — checkout form will just show no options.
     }
   }
+
+  // The bucket is private — every stored proof/evidence value is an object
+  // path, never resolved into a displayable URL until the exact moment it's
+  // rendered, as a short-lived signed link.
+  const [signedDispatchProofUrl, signedDisputeEvidenceUrls, signedMessageEvidenceUrls] =
+    await Promise.all([
+      getSignedProofUrl(transaction.dispatchProofUrl),
+      getSignedProofUrls(transaction.dispute?.evidenceUrls ?? []),
+      getSignedProofUrls(transaction.dispute?.messages.map((m) => m.evidenceUrl) ?? []),
+    ]);
+  const disputeView = transaction.dispute
+    ? {
+        reasonLabel:
+          DISPUTE_REASON_LABEL[transaction.dispute.reason as DisputeReason] ??
+          transaction.dispute.reason,
+        description: transaction.dispute.description,
+        evidenceUrls: signedDisputeEvidenceUrls.filter((u): u is string => u !== null),
+        messages: transaction.dispute.messages.map((m, i) => ({
+          id: m.id,
+          senderRole: m.senderRole,
+          senderName: m.senderName,
+          message: m.message,
+          evidenceUrl: signedMessageEvidenceUrls[i],
+          createdAt: m.createdAt.toISOString(),
+        })),
+      }
+    : null;
 
   const { sellerShare } = splitFee(transaction.escrowFee, transaction.feePayer);
   const isDeposit = transaction.paymentMode === "DEPOSIT";
@@ -218,27 +246,9 @@ export default async function PayPage({
             buyerPhone={transaction.buyerPhone}
             buyerAuthorizedAt={transaction.buyerAuthorizedAt?.toISOString() ?? null}
             deliveryOtp={transaction.buyerAuthorizedAt ? transaction.deliveryOtp : null}
-            dispatchProofUrl={transaction.dispatchProofUrl}
+            dispatchProofUrl={signedDispatchProofUrl}
             platformName={config.platformName}
-            dispute={
-              transaction.dispute
-                ? {
-                    reasonLabel:
-                      DISPUTE_REASON_LABEL[transaction.dispute.reason as DisputeReason] ??
-                      transaction.dispute.reason,
-                    description: transaction.dispute.description,
-                    evidenceUrls: transaction.dispute.evidenceUrls,
-                    messages: transaction.dispute.messages.map((m) => ({
-                      id: m.id,
-                      senderRole: m.senderRole,
-                      senderName: m.senderName,
-                      message: m.message,
-                      evidenceUrl: m.evidenceUrl,
-                      createdAt: m.createdAt.toISOString(),
-                    })),
-                  }
-                : null
-            }
+            dispute={disputeView}
           />
         ) : transaction.status === "PENDING_PAYMENT" ? (
           <CheckoutForm
@@ -270,25 +280,7 @@ export default async function PayPage({
             paymentMode={transaction.paymentMode}
             upfrontAmountKobo={transaction.upfrontAmountKobo}
             balanceOnDeliveryKobo={transaction.balanceOnDeliveryKobo}
-            dispute={
-              transaction.dispute
-                ? {
-                    reasonLabel:
-                      DISPUTE_REASON_LABEL[transaction.dispute.reason as DisputeReason] ??
-                      transaction.dispute.reason,
-                    description: transaction.dispute.description,
-                    evidenceUrls: transaction.dispute.evidenceUrls,
-                    messages: transaction.dispute.messages.map((m) => ({
-                      id: m.id,
-                      senderRole: m.senderRole,
-                      senderName: m.senderName,
-                      message: m.message,
-                      evidenceUrl: m.evidenceUrl,
-                      createdAt: m.createdAt.toISOString(),
-                    })),
-                  }
-                : null
-            }
+            dispute={disputeView}
           />
         )}
       </div>

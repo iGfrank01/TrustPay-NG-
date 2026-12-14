@@ -30,6 +30,13 @@ export interface ConfigView {
   allowDepositMode: boolean;
   defaultDepositPercent: number;
   announcementBanner: string | null;
+  evidenceMinWidthPx: number;
+  evidenceMinHeightPx: number;
+  evidenceMaxDarknessMean: number;
+  evidenceMinContrastStdDev: number;
+  evidenceMinBlurVariance: number;
+  evidenceDuplicateHammingMax: number;
+  evidenceStaleCaptureHours: number;
 }
 
 const initial: ConfigState = {};
@@ -213,6 +220,59 @@ export function ConfigForm({ config }: { config: ConfigView }) {
           type="number"
           defaultValue={config.defaultDepositPercent}
         />
+      </div>
+
+      <div>
+        <h3 className="text-sm font-semibold text-slate-900">Photo-evidence quality checks</h3>
+        <p className="mt-1 text-xs text-slate-500">
+          Applied to dispatch, buyer-proof and dispute photos (not KYC documents) before they&apos;re
+          accepted. See{" "}
+          <code className="rounded bg-slate-100 px-1">src/lib/photoEvidence.ts</code>.
+        </p>
+        <div className="mt-3 grid gap-4 sm:grid-cols-3">
+          <Field
+            label="Min width (px)"
+            name="evidenceMinWidthPx"
+            type="number"
+            defaultValue={config.evidenceMinWidthPx}
+          />
+          <Field
+            label="Min height (px)"
+            name="evidenceMinHeightPx"
+            type="number"
+            defaultValue={config.evidenceMinHeightPx}
+          />
+          <Field
+            label="Max darkness mean (0-255)"
+            name="evidenceMaxDarknessMean"
+            type="number"
+            defaultValue={config.evidenceMaxDarknessMean}
+          />
+          <Field
+            label="Min contrast std-dev (0-255)"
+            name="evidenceMinContrastStdDev"
+            type="number"
+            defaultValue={config.evidenceMinContrastStdDev}
+          />
+          <Field
+            label="Min blur variance"
+            name="evidenceMinBlurVariance"
+            type="number"
+            defaultValue={config.evidenceMinBlurVariance}
+          />
+          <Field
+            label="Duplicate match distance (0-64)"
+            name="evidenceDuplicateHammingMax"
+            type="number"
+            defaultValue={config.evidenceDuplicateHammingMax}
+          />
+          <Field
+            label="Flag capture date older than (hours)"
+            name="evidenceStaleCaptureHours"
+            type="number"
+            defaultValue={config.evidenceStaleCaptureHours}
+          />
+        </div>
       </div>
 
       <div>

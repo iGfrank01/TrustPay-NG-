@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { formatNaira } from "@/lib/money";
+import { getSignedProofUrl } from "@/lib/supabase";
 import { StatusBadge } from "@/components/StatusBadge";
 import { UserRow, type LedgerEntryView } from "../../UserRow";
 import KycReviewCard from "./KycReviewCard";
@@ -42,6 +43,10 @@ export default async function AdminUserDetailPage({
     (a, b) => b.createdAt.getTime() - a.createdAt.getTime()
   );
   const disputeHistory = orders.filter((o) => o.dispute);
+
+  // KYC documents (NIN/BVN/CAC IDs) are the most sensitive file category in
+  // the bucket — only ever signed here, on an admin-only page.
+  const kycDocumentUrl = await getSignedProofUrl(user.kycDocumentUrl);
 
   const ledgerView: LedgerEntryView[] = ledger.map((e) => ({
     id: e.id,
@@ -91,7 +96,7 @@ export default async function AdminUserDetailPage({
           kycStatus={user.kycStatus}
           kycIdType={user.kycIdType}
           kycIdNumber={user.kycIdNumber}
-          kycDocumentUrl={user.kycDocumentUrl}
+          kycDocumentUrl={kycDocumentUrl}
           kycSubmittedAt={user.kycSubmittedAt?.toISOString() ?? null}
         />
       )}

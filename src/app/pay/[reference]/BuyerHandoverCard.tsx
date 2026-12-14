@@ -38,10 +38,16 @@ export function BuyerHandoverCard({
         <span className="text-xs font-medium text-slate-600">
           Photo of the item you received (required)
         </span>
+        <p className="mt-0.5 text-[11px] text-slate-500">
+          Take a real, live photo of the item exactly as it arrived — this is
+          your evidence if you need to dispute later. A false, reused or
+          screenshotted photo can lose a dispute, and is rejected automatically.
+        </p>
         <input
           type="file"
           name="proof"
           accept="image/*"
+          capture="environment"
           required
           onChange={(e) => {
             const file = e.target.files?.[0] ?? null;

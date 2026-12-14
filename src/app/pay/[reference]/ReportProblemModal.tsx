@@ -98,12 +98,18 @@ export function ReportProblemModal({
                   Unboxing photos/videos{" "}
                   <span className="text-slate-400">(required, up to 5)</span>
                 </label>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  Take real, live photos of the item as you received it. A
+                  false, reused or screenshotted photo can lose you the
+                  dispute, and is rejected automatically.
+                </p>
                 <input
                   type="file"
                   name="evidence"
                   multiple
                   required
                   accept="image/*,video/mp4,video/quicktime"
+                  capture="environment"
                   className="mt-1 block w-full text-xs text-slate-600"
                 />
               </div>

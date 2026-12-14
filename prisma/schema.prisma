@@ -302,38 +302,78 @@ model WebhookEvent {
 // getPlatformConfig() — never hardcode a fee %, cap, limit, timer or SLA
 // string anywhere else in the app.
 model PlatformConfig {
-  id                             String   @id @default("default")
-  platformName                   String   @default("TrustPay NG")
-  supportEmail                   String   @default("support@trustpay.ng")
-  supportWhatsApp                String   @default("")
-  currencyCode                   String   @default("NGN")
-  currencySymbol                 String   @default("₦")
-  escrowFeePercent               Float    @default(2.0)
-  minEscrowFeeKobo               Int      @default(10000)
-  maxEscrowFeeKobo               Int      @default(5000000)
-  minOrderAmountKobo             Int      @default(100000)
-  maxOrderAmountNaira            Int      @default(500000000) // stored in Naira directly, NOT kobo, to stay within Postgres Int range at high ticket sizes (e.g. vehicles); Tier 3 (fully KYC-verified) cap
-  tier1MaxOrderNaira             Int      @default(250000) // default/unverified seller order cap
-  tier2MaxOrderNaira             Int      @default(5000000) // NIN/BVN-verified seller order cap
-  minWithdrawalKobo              Int      @default(100000)
-  withdrawalOtpExpiryMinutes     Int      @default(10)
-  autoReleaseHours               Int      @default(24)
-  payoutSlaHours                 Int      @default(2)
-  allowNewSignups                Boolean  @default(true)
-  requireSignupOtp               Boolean  @default(true) // mandatory 6-digit email/SMS OTP before a new (or still-unverified) seller account is activated
-  signupOtpExpiryMinutes         Int      @default(10)
-  signupOtpResendCooldownSeconds Int      @default(60)
-  payoutsEnabled                 Boolean  @default(true)
-  requireBankVerification        Boolean  @default(true)
-  referralsEnabled               Boolean  @default(true) // master switch for the affiliate/referral program
-  referralBonusKobo              Int      @default(0) // flat bonus credited per active vendor a seller refers (0 = disabled)
-  referralCommissionPercent      Float    @default(0) // ongoing % of a referred vendor's escrow fees (0 = disabled)
-  allowDepositMode               Boolean  @default(true) // master switch for Commitment Deposit checkout
-  defaultDepositPercent          Int      @default(20) // pre-selected deposit % when a seller enables Deposit mode
+  id                             String  @id @default("default")
+  platformName                   String  @default("TrustPay NG")
+  supportEmail                   String  @default("support@trustpay.ng")
+  supportWhatsApp                String  @default("")
+  currencyCode                   String  @default("NGN")
+  currencySymbol                 String  @default("₦")
+  escrowFeePercent               Float   @default(2.0)
+  minEscrowFeeKobo               Int     @default(10000)
+  maxEscrowFeeKobo               Int     @default(5000000)
+  minOrderAmountKobo             Int     @default(100000)
+  maxOrderAmountNaira            Int     @default(500000000) // stored in Naira directly, NOT kobo, to stay within Postgres Int range at high ticket sizes (e.g. vehicles); Tier 3 (fully KYC-verified) cap
+  tier1MaxOrderNaira             Int     @default(250000) // default/unverified seller order cap
+  tier2MaxOrderNaira             Int     @default(5000000) // NIN/BVN-verified seller order cap
+  minWithdrawalKobo              Int     @default(100000)
+  withdrawalOtpExpiryMinutes     Int     @default(10)
+  autoReleaseHours               Int     @default(24)
+  payoutSlaHours                 Int     @default(2)
+  allowNewSignups                Boolean @default(true)
+  requireSignupOtp               Boolean @default(true) // mandatory 6-digit email/SMS OTP before a new (or still-unverified) seller account is activated
+  signupOtpExpiryMinutes         Int     @default(10)
+  signupOtpResendCooldownSeconds Int     @default(60)
+  payoutsEnabled                 Boolean @default(true)
+  requireBankVerification        Boolean @default(true)
+  referralsEnabled               Boolean @default(true) // master switch for the affiliate/referral program
+  referralBonusKobo              Int     @default(0) // flat bonus credited per active vendor a seller refers (0 = disabled)
+  referralCommissionPercent      Float   @default(0) // ongoing % of a referred vendor's escrow fees (0 = disabled)
+  allowDepositMode               Boolean @default(true) // master switch for Commitment Deposit checkout
+  defaultDepositPercent          Int     @default(20) // pre-selected deposit % when a seller enables Deposit mode
   announcementBanner             String?
-  updatedAt                      DateTime @updatedAt
+
+  // Photo-evidence integrity checks (dispatch/buyer-proof/dispute uploads) —
+  // see src/lib/photoEvidence.ts. KYC documents (ID/CAC photos) are exempt:
+  // these checks exist to keep dispute evidence trustworthy, not to police
+  // identity-document photo quality.
+  evidenceMinWidthPx          Int @default(400)
+  evidenceMinHeightPx         Int @default(400)
+  evidenceMaxDarknessMean     Int @default(20) // 0-255 grayscale mean below this -> rejected as "too dark"
+  evidenceMinContrastStdDev   Int @default(8) // 0-255 grayscale stddev below this -> rejected as "near-blank"
+  evidenceMinBlurVariance     Int @default(60) // Laplacian variance below this -> rejected as "too blurry"
+  evidenceDuplicateHammingMax Int @default(5) // perceptual-hash Hamming distance at/below this -> rejected as a reused/duplicate photo
+  evidenceStaleCaptureHours   Int @default(48) // EXIF capture time older than this (or missing) -> flagged, not rejected
+
+  updatedAt DateTime @updatedAt
 
   @@map("platform_config")
+}
+
+// A real, forensic record of every dispatch/buyer-proof/dispute-evidence
+// photo upload — keyed by its private object path in the escrow-proofs
+// bucket. Exists so a disputed photo can actually be investigated (was it
+// genuine, reused, stale, tampered with) rather than taken on faith.
+model UploadedEvidence {
+  id              String    @id @default(cuid())
+  path            String    @unique // object path of the original (unmodified) file, private-only
+  displayPath     String? // object path of the GPS/EXIF-stripped copy shown to the counterparty/admin; null for non-image files (dispatch videos)
+  category        String // "dispatch" | "buyer-proof" | "kyc" | "disputes"
+  transactionId   String? // EscrowTransaction.id — null only for KYC documents
+  uploaderRole    String // "SELLER" | "BUYER" | "ADMIN"
+  sha256          String // hash of the untouched original, for tamper/integrity verification
+  perceptualHash  String? // 64-bit aHash (hex) of the image content, null for non-image files
+  fileSizeBytes   Int
+  mimeType        String
+  exifCapturedAt  DateTime? // EXIF DateTimeOriginal, if present
+  exifDeviceModel String? // EXIF Make + Model, if present
+  exifHadGps      Boolean   @default(false) // GPS coordinates were present in the original and stripped before any display copy
+  flags           String[] // e.g. "NO_CAMERA_METADATA", "STALE_OR_MISSING_CAPTURE_DATE"
+  duplicateOfPath String? // set when accepted despite a near-duplicate match (currently always hard-rejected instead, kept for forward compatibility)
+  createdAt       DateTime  @default(now())
+
+  @@index([transactionId])
+  @@index([perceptualHash])
+  @@map("uploaded_evidence")
 }
 
 // Before/after audit trail for every admin action: config edits, user

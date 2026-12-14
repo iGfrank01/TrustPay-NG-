@@ -656,6 +656,13 @@ const configSchema = z.object({
   allowDepositMode: z.coerce.boolean(),
   defaultDepositPercent: z.coerce.number().int().min(1).max(99),
   announcementBanner: z.string().optional().default(""),
+  evidenceMinWidthPx: z.coerce.number().int().min(1),
+  evidenceMinHeightPx: z.coerce.number().int().min(1),
+  evidenceMaxDarknessMean: z.coerce.number().int().min(0).max(255),
+  evidenceMinContrastStdDev: z.coerce.number().int().min(0).max(255),
+  evidenceMinBlurVariance: z.coerce.number().int().min(0),
+  evidenceDuplicateHammingMax: z.coerce.number().int().min(0).max(64),
+  evidenceStaleCaptureHours: z.coerce.number().int().min(1),
 });
 
 export async function updatePlatformConfigAction(
@@ -688,6 +695,13 @@ export async function updatePlatformConfigAction(
     allowDepositMode: formData.get("allowDepositMode") === "on",
     defaultDepositPercent: formData.get("defaultDepositPercent"),
     announcementBanner: formData.get("announcementBanner") ?? "",
+    evidenceMinWidthPx: formData.get("evidenceMinWidthPx"),
+    evidenceMinHeightPx: formData.get("evidenceMinHeightPx"),
+    evidenceMaxDarknessMean: formData.get("evidenceMaxDarknessMean"),
+    evidenceMinContrastStdDev: formData.get("evidenceMinContrastStdDev"),
+    evidenceMinBlurVariance: formData.get("evidenceMinBlurVariance"),
+    evidenceDuplicateHammingMax: formData.get("evidenceDuplicateHammingMax"),
+    evidenceStaleCaptureHours: formData.get("evidenceStaleCaptureHours"),
   });
 
   if (!parsed.success) {
@@ -745,6 +759,13 @@ export async function updatePlatformConfigAction(
         allowDepositMode: before.allowDepositMode,
         defaultDepositPercent: before.defaultDepositPercent,
         announcementBanner: before.announcementBanner,
+        evidenceMinWidthPx: before.evidenceMinWidthPx,
+        evidenceMinHeightPx: before.evidenceMinHeightPx,
+        evidenceMaxDarknessMean: before.evidenceMaxDarknessMean,
+        evidenceMinContrastStdDev: before.evidenceMinContrastStdDev,
+        evidenceMinBlurVariance: before.evidenceMinBlurVariance,
+        evidenceDuplicateHammingMax: before.evidenceDuplicateHammingMax,
+        evidenceStaleCaptureHours: before.evidenceStaleCaptureHours,
       },
       newValue: { ...rest, announcementBanner: announcementBanner || null },
     });

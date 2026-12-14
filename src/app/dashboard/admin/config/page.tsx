@@ -32,6 +32,13 @@ export default async function AdminConfigPage() {
             allowDepositMode: config.allowDepositMode,
             defaultDepositPercent: config.defaultDepositPercent,
             announcementBanner: config.announcementBanner,
+            evidenceMinWidthPx: config.evidenceMinWidthPx,
+            evidenceMinHeightPx: config.evidenceMinHeightPx,
+            evidenceMaxDarknessMean: config.evidenceMaxDarknessMean,
+            evidenceMinContrastStdDev: config.evidenceMinContrastStdDev,
+            evidenceMinBlurVariance: config.evidenceMinBlurVariance,
+            evidenceDuplicateHammingMax: config.evidenceDuplicateHammingMax,
+            evidenceStaleCaptureHours: config.evidenceStaleCaptureHours,
           }}
         />
       </div>

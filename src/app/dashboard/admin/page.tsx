@@ -2,6 +2,7 @@ import Link from "next/link";
 import { TrendingUp, Wallet, Lock, Users as UsersIcon, AlertTriangle, Receipt, BadgeCheck, Banknote } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { formatNaira } from "@/lib/money";
+import { getSignedProofUrl, getSignedProofUrls } from "@/lib/supabase";
 import { Kpi } from "@/components/admin/Kpi";
 import { DisputeCard } from "./DisputeCard";
 import { PayoutRequestCard } from "./PayoutRequestCard";
@@ -93,22 +94,58 @@ export default async function AdminOverviewPage() {
   const disputeRate =
     fundedOrLaterCount > 0 ? (disputesEverRaised / fundedOrLaterCount) * 100 : 0;
 
-  const disputedOrders = disputedOrdersRaw.map((order) => ({
-    reference: order.reference,
-    title: order.title,
-    itemAmount: order.itemAmount.toString(),
-    deliveryFee: order.deliveryFee.toString(),
-    sellerName: order.seller.businessName || order.seller.fullName,
-    dispatchProofUrl: order.dispatchProofUrl,
-    buyerBankName: order.buyerBankName,
-    buyerAccountNumber: order.buyerAccountNumber,
-    buyerAccountName: order.buyerAccountName,
-    dispute: {
-      reason: order.dispute!.reason,
-      description: order.dispute!.description,
-      evidenceUrls: order.dispute!.evidenceUrls,
-    },
-  }));
+  const allEvidencePaths = disputedOrdersRaw.flatMap((o) =>
+    [o.dispatchProofUrl, ...o.dispute!.evidenceUrls].filter((p): p is string => Boolean(p))
+  );
+  const evidenceMetaRows = allEvidencePaths.length
+    ? await prisma.uploadedEvidence.findMany({
+        where: { displayPath: { in: allEvidencePaths } },
+      })
+    : [];
+  const evidenceMetaByPath = new Map(evidenceMetaRows.map((e) => [e.displayPath, e]));
+
+  function toMetaView(path: string | null) {
+    if (!path) return null;
+    const row = evidenceMetaByPath.get(path);
+    if (!row) return null;
+    return {
+      uploaderRole: row.uploaderRole,
+      uploadedAt: row.createdAt.toISOString(),
+      sha256: row.sha256,
+      exifCapturedAt: row.exifCapturedAt?.toISOString() ?? null,
+      exifDeviceModel: row.exifDeviceModel,
+      flags: row.flags,
+    };
+  }
+
+  const disputedOrders = await Promise.all(
+    disputedOrdersRaw.map(async (order) => {
+      const [dispatchProofUrl, evidenceUrls] = await Promise.all([
+        getSignedProofUrl(order.dispatchProofUrl),
+        getSignedProofUrls(order.dispute!.evidenceUrls),
+      ]);
+      return {
+        reference: order.reference,
+        title: order.title,
+        itemAmount: order.itemAmount.toString(),
+        deliveryFee: order.deliveryFee.toString(),
+        sellerName: order.seller.businessName || order.seller.fullName,
+        dispatchProof: dispatchProofUrl
+          ? { url: dispatchProofUrl, meta: toMetaView(order.dispatchProofUrl) }
+          : null,
+        buyerBankName: order.buyerBankName,
+        buyerAccountNumber: order.buyerAccountNumber,
+        buyerAccountName: order.buyerAccountName,
+        dispute: {
+          reason: order.dispute!.reason,
+          description: order.dispute!.description,
+          evidence: order.dispute!.evidenceUrls
+            .map((path, i) => (evidenceUrls[i] ? { url: evidenceUrls[i]!, meta: toMetaView(path) } : null))
+            .filter((e): e is { url: string; meta: ReturnType<typeof toMetaView> } => e !== null),
+        },
+      };
+    })
+  );
 
   const pendingPayoutsSerialized = pendingPayouts.map((p) => ({
     id: p.id,
