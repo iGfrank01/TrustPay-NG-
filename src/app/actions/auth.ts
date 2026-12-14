@@ -5,14 +5,14 @@ import { randomBytes } from "crypto";
 import { redirect } from "next/navigation";
 import { Prisma, type User } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { createSession, destroySession } from "@/lib/session";
+import { createSession, destroySession, bumpSessionVersion } from "@/lib/session";
 import { hashPassword, verifyPassword } from "@/lib/password";
 import { getPlatformConfig, type PlatformConfig } from "@/lib/config";
 import { sendPasswordResetLink, sendSignupOtp } from "@/lib/notify";
 import { normalizeNigerianPhone } from "@/lib/phone";
 import { generateWithdrawalOtp } from "@/lib/otp";
 import { koboToNaira } from "@/lib/money";
-import { MAX_OTP_ATTEMPTS } from "@/lib/secretCodec";
+import { MAX_OTP_ATTEMPTS, hashSecret } from "@/lib/secretCodec";
 import {
   checkRateLimit,
   clearRateLimit,
@@ -271,14 +271,25 @@ export async function verifySignupOtpAction(
   const capturedHash = user.signupOtpHash;
   const valid = await verifyPassword(otp, capturedHash);
   if (!valid) {
-    const attempts = user.signupOtpAttempts + 1;
-    const voided = attempts >= MAX_OTP_ATTEMPTS;
-    await prisma.user.updateMany({
+    // Postgres serializes concurrent `increment`s on the same row via its
+    // own row lock, so parallel wrong guesses genuinely accumulate instead
+    // of each one computing "attempts + 1" off the same stale read and
+    // clobbering each other down to effectively one try per batch.
+    const incremented = await prisma.user.updateMany({
       where: { id: user.id, signupOtpHash: capturedHash },
-      data: voided
-        ? { signupOtpAttempts: attempts, signupOtpHash: null, signupOtpExpiresAt: null }
-        : { signupOtpAttempts: attempts },
+      data: { signupOtpAttempts: { increment: 1 } },
     });
+    let voided = false;
+    if (incremented.count === 1) {
+      const after = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
+      voided = after.signupOtpAttempts >= MAX_OTP_ATTEMPTS;
+      if (voided) {
+        await prisma.user.updateMany({
+          where: { id: user.id, signupOtpHash: capturedHash },
+          data: { signupOtpHash: null, signupOtpExpiresAt: null },
+        });
+      }
+    }
     return {
       error: voided
         ? "Too many wrong attempts. Tap Resend Code to get a new one."
@@ -380,9 +391,15 @@ export async function requestPasswordResetAction(
   const token = randomBytes(32).toString("hex");
   const passwordResetExpiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS);
 
+  // Only the sha256 is stored — a DB read (backup, replica, dump) can never
+  // hand over a usable reset token the way a plaintext column would.
   await prisma.user.update({
     where: { id: user.id },
-    data: { passwordResetToken: token, passwordResetExpiresAt },
+    data: {
+      passwordResetTokenHash: hashSecret(token),
+      passwordResetToken: null,
+      passwordResetExpiresAt,
+    },
   });
 
   const config = await getPlatformConfig();
@@ -420,15 +437,26 @@ export async function resetPasswordAction(
   }
   const { token, password } = parsed.data;
 
-  const user = await prisma.user.findUnique({ where: { passwordResetToken: token } });
+  const user = await prisma.user.findUnique({ where: { passwordResetTokenHash: hashSecret(token) } });
   if (!user || !user.passwordResetExpiresAt || user.passwordResetExpiresAt < new Date()) {
     return { error: "This reset link is invalid or has expired. Request a new one." };
   }
 
   const passwordHash = await hashPassword(password);
-  await prisma.user.update({
-    where: { id: user.id },
-    data: { passwordHash, passwordResetToken: null, passwordResetExpiresAt: null },
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: user.id },
+      data: {
+        passwordHash,
+        passwordResetToken: null,
+        passwordResetTokenHash: null,
+        passwordResetExpiresAt: null,
+      },
+    });
+    // Invalidate any session cookie issued before this reset — if the
+    // account was compromised, this is the moment that must lock the
+    // attacker's existing session out, not just block new logins.
+    await bumpSessionVersion(tx, user.id);
   });
 
   await createSession(user.id);

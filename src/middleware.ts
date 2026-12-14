@@ -10,9 +10,9 @@ export const config = {
  *  / getCurrentAdmin(). */
 export async function middleware(request: NextRequest) {
   const token = request.cookies.get(SESSION_COOKIE)?.value;
-  const userId = token ? await verifySession(token) : null;
+  const payload = token ? await verifySession(token) : null;
 
-  if (!userId) {
+  if (!payload) {
     const isAdminRoute = request.nextUrl.pathname.startsWith("/dashboard/admin");
     const loginPath = isAdminRoute ? "/admin/login" : "/login";
     return NextResponse.redirect(new URL(loginPath, request.url));

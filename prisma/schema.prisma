@@ -45,50 +45,64 @@ enum EscrowStatus {
 }
 
 model User {
-  id                     String    @id @default(cuid())
-  email                  String    @unique
-  phone                  String    @unique
-  passwordHash           String
-  fullName               String
-  businessName           String?
-  role                   Role      @default(BUYER)
-  emailVerifiedAt        DateTime? // set once the mandatory sign-up OTP (or, pre-feature, a backfilled createdAt) is verified
-  signupOtpHash          String? // scrypt hash of the current 6-digit sign-up OTP, if one is outstanding
-  signupOtpExpiresAt     DateTime?
-  signupOtpAttempts      Int       @default(0) // wrong tries against the current signupOtpHash; hits 5 -> hash voided, a fresh code is required
-  vendorSlug             String?   @unique // auto-generated public storefront slug, e.g. "gloria-clothing-line"
-  storeBio               String? // optional short bio shown on the public /v/[slug] storefront header
-  storeLocation          String? // optional e.g. "Lekki Phase 1, Lagos", shown on the public storefront header
-  metaPageId             String?   @unique // Meta (Facebook Page / Instagram Business) id this seller's auto-reply webhook events are matched against
-  metaPageAccessToken    String? // Page Access Token the seller generated in Meta Business Suite, used to post public replies/private DMs
-  kycStatus              KYCStatus @default(NONE) // NONE/PENDING/APPROVED/REJECTED for the Tier 2/3 verification workflow below
-  kycTier                Int       @default(1) // 1 = unverified default, 2 = NIN/BVN verified, 3 = CAC business verified
-  kycIdType              String? // "NIN" | "BVN" | "CAC" — whichever the seller's pending/approved submission used
-  kycIdNumber            String?
-  kycDocumentUrl         String?
-  kycRejectionReason     String?
-  kycSubmittedAt         DateTime?
-  bvnOrNinHash           String?
-  bankCode               String?
-  accountNumber          String?
-  accountName            String?
-  paystackRecipientCode  String?
-  walletBalance          Decimal   @default(0.00) @db.Decimal(12, 2)
-  isSuspended            Boolean   @default(false)
-  suspendedReason        String?
-  isVerifiedVendor       Boolean   @default(false)
-  customFeePercent       Float? // VIP/partner override of PlatformConfig.escrowFeePercent for this seller
-  referralCode           String?   @unique // lazily generated the first time this seller opens Refer & Earn
-  referredById           String? // another User.id, if this account signed up via a ?ref=CODE referral link
-  referredBy             User?     @relation("Referrals", fields: [referredById], references: [id])
-  referrals              User[]    @relation("Referrals")
-  passwordResetToken     String?   @unique
-  passwordResetExpiresAt DateTime?
-  withdrawalOtpHash      String? // scrypt hash of the current 6-digit withdrawal OTP, if one is outstanding
-  withdrawalOtpExpiresAt DateTime?
-  withdrawalOtpAttempts  Int       @default(0) // wrong tries against the current withdrawalOtpHash; hits 5 -> hash voided, a fresh code is required
-  createdAt              DateTime  @default(now())
-  updatedAt              DateTime  @updatedAt
+  id                           String    @id @default(cuid())
+  email                        String    @unique
+  phone                        String    @unique
+  passwordHash                 String
+  fullName                     String
+  businessName                 String?
+  role                         Role      @default(BUYER)
+  emailVerifiedAt              DateTime? // set once the mandatory sign-up OTP (or, pre-feature, a backfilled createdAt) is verified
+  signupOtpHash                String? // scrypt hash of the current 6-digit sign-up OTP, if one is outstanding
+  signupOtpExpiresAt           DateTime?
+  signupOtpAttempts            Int       @default(0) // wrong tries against the current signupOtpHash; hits 5 -> hash voided, a fresh code is required
+  vendorSlug                   String?   @unique // auto-generated public storefront slug, e.g. "gloria-clothing-line"
+  storeBio                     String? // optional short bio shown on the public /v/[slug] storefront header
+  storeLocation                String? // optional e.g. "Lekki Phase 1, Lagos", shown on the public storefront header
+  metaPageId                   String?   @unique // Meta (Facebook Page / Instagram Business) id this seller's auto-reply webhook events are matched against
+  metaPageAccessToken          String? // Page Access Token the seller generated in Meta Business Suite, used to post public replies/private DMs
+  kycStatus                    KYCStatus @default(NONE) // NONE/PENDING/APPROVED/REJECTED for the Tier 2/3 verification workflow below
+  kycTier                      Int       @default(1) // 1 = unverified default, 2 = NIN/BVN verified, 3 = CAC business verified
+  kycIdType                    String? // "NIN" | "BVN" | "CAC" — whichever the seller's pending/approved submission used
+  kycIdNumber                  String?
+  kycDocumentUrl               String?
+  kycRejectionReason           String?
+  kycSubmittedAt               DateTime?
+  bvnOrNinHash                 String?
+  bankCode                     String?
+  accountNumber                String?
+  accountName                  String?
+  paystackRecipientCode        String?
+  walletBalance                Decimal   @default(0.00) @db.Decimal(12, 2)
+  isSuspended                  Boolean   @default(false)
+  suspendedReason              String?
+  isVerifiedVendor             Boolean   @default(false)
+  customFeePercent             Float? // VIP/partner override of PlatformConfig.escrowFeePercent for this seller
+  referralCode                 String?   @unique // lazily generated the first time this seller opens Refer & Earn
+  referredById                 String? // another User.id, if this account signed up via a ?ref=CODE referral link
+  referredBy                   User?     @relation("Referrals", fields: [referredById], references: [id])
+  referrals                    User[]    @relation("Referrals")
+  passwordResetToken           String?   @unique // legacy plaintext column, no longer written — kept only so any pre-migration row with a still-live token keeps working; see passwordResetTokenHash
+  passwordResetTokenHash       String?   @unique // sha256 of the reset token actually sent to the user; the raw token itself is never stored
+  passwordResetExpiresAt       DateTime?
+  withdrawalOtpHash            String? // scrypt hash of the current 6-digit withdrawal OTP, if one is outstanding
+  withdrawalOtpExpiresAt       DateTime?
+  withdrawalOtpAttempts        Int       @default(0) // wrong tries against the current withdrawalOtpHash; hits 5 -> hash voided, a fresh code is required
+  // Bumped on password reset / admin suspend to instantly invalidate every
+  // existing signed session cookie for this account (see src/lib/session.ts)
+  // — the HMAC session token embeds the value it was issued with, so a
+  // mismatch against the current column means "revoked", even though the
+  // signature itself is still cryptographically valid.
+  sessionVersion               Int       @default(0)
+  // AES-256-GCM ciphertext of the seller's submitted NIN/BVN/CAC number —
+  // kycIdNumber (plaintext) is legacy and no longer written; kept only for
+  // any pre-migration row until it is backfilled and dropped.
+  kycIdNumberEncrypted         String?
+  // AES-256-GCM ciphertext of the seller's Meta Page Access Token —
+  // metaPageAccessToken (plaintext) is legacy and no longer written.
+  metaPageAccessTokenEncrypted String?
+  createdAt                    DateTime  @default(now())
+  updatedAt                    DateTime  @updatedAt
 
   sales          EscrowTransaction[] @relation("SellerTransactions")
   purchases      EscrowTransaction[] @relation("BuyerTransactions")
@@ -133,6 +147,12 @@ model EscrowTransaction {
   // having been kept in memory across requests.
   buyerTokenHash      String?
   buyerTokenEncrypted String?
+  // Safety-net expiry so a leaked buyer link (forwarded SMS, shared
+  // screenshot, browser history) doesn't grant indefinite access — set
+  // whenever a token is (re)issued, generous enough to outlive the normal
+  // escrow/dispute lifecycle. Null only for rows that predate this column
+  // until a buyer action next touches them.
+  buyerTokenExpiresAt DateTime?
 
   // Buyer's own, Paystack-verified bank account — captured at checkout so a
   // refund can only ever be routed back to an account in the buyer's own

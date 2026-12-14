@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { decryptSecret } from "@/lib/secretCodec";
 
 // Fixed trigger-phrase list (not per-rule configurable) — matched
 // case-insensitively against a comment's text.
@@ -41,7 +42,18 @@ interface MetaWebhookPayload {
 
 function verifySignature(rawBody: string, signature: string | null): boolean {
   const secret = process.env.META_APP_SECRET;
-  if (!secret) return true; // not configured — skip, matching local/test precedent elsewhere
+  // Fail CLOSED, not open: this endpoint, once a seller connects a Page,
+  // triggers outbound Graph API calls using that seller's stored access
+  // token on nothing more than a matching metaPageId + comment_id in the
+  // request body — both guessable/attacker-chosen. A missing secret must
+  // reject every request, not silently accept everything as if it were
+  // genuinely from Meta.
+  if (!secret) {
+    console.error(
+      "[meta webhook] META_APP_SECRET is not configured — rejecting all events rather than accepting them unverified."
+    );
+    return false;
+  }
   if (!signature) return false;
 
   const expected = `sha256=${crypto.createHmac("sha256", secret).update(rawBody).digest("hex")}`;
@@ -77,7 +89,9 @@ export async function POST(req: Request) {
 
 async function processEntry(entry: MetaEntry) {
   const seller = await prisma.user.findUnique({ where: { metaPageId: entry.id } });
-  if (!seller?.metaPageAccessToken) return;
+  const accessToken =
+    decryptSecret(seller?.metaPageAccessTokenEncrypted) ?? seller?.metaPageAccessToken ?? null;
+  if (!accessToken) return;
 
   for (const change of entry.changes ?? []) {
     if (change.field !== "feed" && change.field !== "comments") continue;
@@ -88,14 +102,14 @@ async function processEntry(entry: MetaEntry) {
     if (!TRIGGER_PHRASES.some((phrase) => text.includes(phrase))) continue;
 
     const rule = await prisma.autoReplyRule.findFirst({
-      where: { sellerId: seller.id, isActive: true },
+      where: { sellerId: seller!.id, isActive: true },
       orderBy: { createdAt: "asc" },
     });
     if (!rule) continue;
 
     await Promise.all([
-      replyToComment(commentId, rule.replyText, seller.metaPageAccessToken),
-      sendPrivateReply(commentId, rule.dmText, seller.metaPageAccessToken),
+      replyToComment(commentId, rule.replyText, accessToken),
+      sendPrivateReply(commentId, rule.dmText, accessToken),
     ]);
   }
 }

@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { getCurrentSeller } from "@/lib/session";
 import { saveKycDocument } from "@/lib/upload";
+import { encryptSecret } from "@/lib/secretCodec";
 
 export interface KycSubmitState {
   error?: string;
@@ -49,7 +50,10 @@ export async function submitKycAction(
     data: {
       kycStatus: "PENDING",
       kycIdType: parsed.data.idType,
-      kycIdNumber: parsed.data.idNumber,
+      // NIN/BVN/CAC numbers are sensitive Nigerian PII — encrypted at rest;
+      // kycIdNumber (plaintext) is no longer written.
+      kycIdNumber: null,
+      kycIdNumberEncrypted: encryptSecret(parsed.data.idNumber),
       kycDocumentUrl: documentUrl,
       kycRejectionReason: null,
       kycSubmittedAt: new Date(),

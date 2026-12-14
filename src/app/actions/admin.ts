@@ -10,6 +10,7 @@ import {
   resolveDisputeForBuyer,
   forceReleaseFunds,
   forceRefundFunds,
+  escrowedItemAmount,
 } from "@/lib/flows";
 import { refundTransaction } from "@/lib/paystack";
 import { nairaToKobo, koboToNaira } from "@/lib/money";
@@ -80,16 +81,22 @@ export async function resolveDisputeForSellerAction(
   }
 
   // PoD protection only refunds the item price — the seller keeps the
-  // delivery fee for the completed logistics leg.
+  // delivery fee for the completed logistics leg. In DEPOSIT mode the buyer
+  // never paid the full itemAmount into escrow in the first place (only
+  // depositPercent% of it did), so the refund — and the manual-refund
+  // fallback amount — must use the same escrowed-amount snapshot flows.ts
+  // uses for payouts, not the raw item price, or this would try to refund
+  // more than Paystack ever actually collected on this transaction.
+  const refundableAmount = escrowedItemAmount(transaction);
   try {
     await refundTransaction(
       transaction.paystackReference ?? transaction.reference,
-      nairaToKobo(transaction.itemAmount)
+      nairaToKobo(refundableAmount)
     );
   } catch (err) {
     console.error("[resolveDisputeForSellerAction] Paystack refund failed", err);
     await prisma.$transaction((tx) =>
-      queueManualRefund(tx, transaction.id, transaction.itemAmount)
+      queueManualRefund(tx, transaction.id, refundableAmount)
     );
   }
 
@@ -575,7 +582,10 @@ export async function suspendUserAction(
   await prisma.$transaction(async (tx) => {
     await tx.user.update({
       where: { id: target.id },
-      data: { isSuspended: true, suspendedReason: reason },
+      // Bumping sessionVersion here invalidates any session cookie the
+      // suspended account already has — suspension takes effect immediately,
+      // not just on this user's next sign-in.
+      data: { isSuspended: true, suspendedReason: reason, sessionVersion: { increment: 1 } },
     });
     await logAdminAction(tx, {
       adminId: admin.id,

@@ -23,7 +23,7 @@ export class EscrowFlowError extends Error {}
  * remaining balance was paid directly to the seller on delivery and never
  * touched escrow, so it must never be paid out again here.
  */
-function escrowedItemAmount(transaction: EscrowTransaction) {
+export function escrowedItemAmount(transaction: EscrowTransaction) {
   if (transaction.paymentMode !== "DEPOSIT") return transaction.itemAmount;
   return transaction.itemAmount.mul(transaction.depositPercent).div(100);
 }
@@ -100,14 +100,27 @@ export async function verifyDelivery(
   }
 
   if (!secretMatches(otp, transaction.deliveryOtpHash)) {
-    const attempts = transaction.deliveryOtpAttempts + 1;
-    const voided = attempts >= MAX_OTP_ATTEMPTS;
-    await tx.escrowTransaction.update({
-      where: { id: transaction.id },
-      data: voided
-        ? { deliveryOtpAttempts: attempts, deliveryOtpHash: null, deliveryOtpEncrypted: null }
-        : { deliveryOtpAttempts: attempts },
+    // Atomic DB-level increment, conditioned on the hash we just checked —
+    // concurrent wrong guesses against the same row serialize on Postgres's
+    // row lock and genuinely accumulate, instead of each parallel request
+    // reading the same stale `deliveryOtpAttempts` and overwriting the same
+    // "+1" value (which would let an attacker fire many guesses in parallel
+    // without the counter ever reaching MAX_OTP_ATTEMPTS).
+    const incremented = await tx.escrowTransaction.updateMany({
+      where: { id: transaction.id, deliveryOtpHash: transaction.deliveryOtpHash },
+      data: { deliveryOtpAttempts: { increment: 1 } },
     });
+    let voided = false;
+    if (incremented.count === 1) {
+      const after = await tx.escrowTransaction.findUniqueOrThrow({ where: { id: transaction.id } });
+      voided = after.deliveryOtpAttempts >= MAX_OTP_ATTEMPTS;
+      if (voided) {
+        await tx.escrowTransaction.updateMany({
+          where: { id: transaction.id, deliveryOtpHash: transaction.deliveryOtpHash },
+          data: { deliveryOtpHash: null, deliveryOtpEncrypted: null },
+        });
+      }
+    }
     throw new EscrowFlowError(
       voided
         ? "Incorrect delivery code. Too many wrong attempts — this code is now voided; ask the buyer to request a new one."

@@ -1,6 +1,7 @@
+import { timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { releaseFunds, EscrowFlowError } from "@/lib/flows";
+import { releaseFunds, escrowedItemAmount, EscrowFlowError } from "@/lib/flows";
 import { splitFee } from "@/lib/escrow";
 import { formatNaira } from "@/lib/money";
 import { getPlatformConfig } from "@/lib/config";
@@ -22,7 +23,9 @@ async function runAutoRelease(authHeader: string | null) {
       { status: 500 }
     );
   }
-  if (authHeader !== `Bearer ${expected}`) {
+  const presented = Buffer.from(authHeader ?? "");
+  const required = Buffer.from(`Bearer ${expected}`);
+  if (presented.length !== required.length || !timingSafeEqual(presented, required)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -40,8 +43,12 @@ async function runAutoRelease(authHeader: string | null) {
     try {
       await prisma.$transaction((tx) => releaseFunds(tx, transaction));
 
+      // Must match releaseFunds' own payout math exactly (escrowedItemAmount,
+      // not the raw itemAmount) — otherwise a DEPOSIT-mode order's SMS/email
+      // would quote the buyer/seller a different number than what the
+      // ledger actually moved.
       const { sellerShare } = splitFee(transaction.escrowFee, transaction.feePayer);
-      const payout = transaction.itemAmount.add(transaction.deliveryFee).sub(sellerShare);
+      const payout = escrowedItemAmount(transaction).add(transaction.deliveryFee).sub(sellerShare);
       const trackingUrl = `${appOrigin}/pay/${transaction.reference}`;
       await Promise.all([
         alertSellerFundsReleased({

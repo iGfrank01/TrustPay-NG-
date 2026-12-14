@@ -15,6 +15,20 @@ const EMAIL_FROM_ADDRESS =
   process.env.EMAIL_FROM ||
   "TrustPay NG <trustpay@ifdaily.net>";
 
+/** Every console.log fallback below exists so local/test flows are still
+ *  testable without real Resend/Termii keys — never to leave a real secret
+ *  (an OTP, a password-reset link, a buyer's private token-bearing URL)
+ *  sitting in plaintext in Vercel's runtime logs, which the whole rest of
+ *  this app goes out of its way to avoid storing in the database. Log that
+ *  delivery fell back, never the secret itself, once this is production. */
+function logSecretFallback(label: string, secret: string): void {
+  if (process.env.NODE_ENV === "production") {
+    console.log(`[notify] ${label}: delivery failed, no provider configured or reachable`);
+    return;
+  }
+  console.log(`[notify] ${label}: ${secret}`);
+}
+
 interface SendResult {
   ok: boolean;
   /** Only set when a configured provider actually attempted the send and
@@ -111,7 +125,7 @@ export async function sendDeliveryOtpToBuyer(
   const text = `${params.platformName}: Payment of ${params.amountFormatted} confirmed for "${params.itemTitle}" (${params.reference}). Give the rider this code ONLY when your item arrives: ${params.otp}. Track: ${params.trackingUrl}`;
   const sent = await sendSms({ to: params.buyerPhone, text, platformName: params.platformName });
   if (!sent.ok) {
-    console.log(`[notify] delivery OTP for ${params.reference} -> ${params.buyerPhone}: ${params.otp}`);
+    logSecretFallback(`delivery OTP for ${params.reference} -> ${params.buyerPhone}`, params.otp);
   }
 }
 
@@ -236,7 +250,7 @@ export async function sendOrderTrackingLinksSms(params: {
   const text = `${params.platformName}: your orders — ${params.links.join(" | ")}`;
   const sent = await sendSms({ to: params.phone, text, platformName: params.platformName });
   if (!sent.ok) {
-    console.log(`[notify] order tracking links for ${params.phone}: ${params.links.join(", ")}`);
+    logSecretFallback(`order tracking links for ${params.phone}`, params.links.join(", "));
   }
 }
 
@@ -261,7 +275,7 @@ export async function sendWithdrawalOtp(params: {
   const smsResult = await sendSms({ to: params.phone, text, platformName: params.platformName });
   if (smsResult.ok) return { delivered: true, channel: "sms" };
 
-  console.log(`[notify] withdrawal OTP for ${params.email}: ${params.otp}`);
+  logSecretFallback(`withdrawal OTP for ${params.email}`, params.otp);
   return { delivered: false, channel: "none", error: emailResult.error || smsResult.error };
 }
 
@@ -286,7 +300,7 @@ export async function sendSignupOtp(params: {
   const smsResult = await sendSms({ to: params.phone, text, platformName: params.platformName });
   if (smsResult.ok) return { delivered: true, channel: "sms" };
 
-  console.log(`[notify] signup OTP for ${params.email}: ${params.otp}`);
+  logSecretFallback(`signup OTP for ${params.email}`, params.otp);
   return { delivered: false, channel: "none", error: emailResult.error || smsResult.error };
 }
 
@@ -315,6 +329,6 @@ export async function sendPasswordResetLink(params: {
   const smsResult = await sendSms({ to: params.phone, text, platformName: params.platformName });
   if (smsResult.ok) return { delivered: true, channel: "sms" };
 
-  console.log(`[notify] password reset link for ${params.email}: ${params.resetUrl}`);
+  logSecretFallback(`password reset link for ${params.email}`, params.resetUrl);
   return { delivered: false, channel: "none", error: emailResult.error || smsResult.error };
 }

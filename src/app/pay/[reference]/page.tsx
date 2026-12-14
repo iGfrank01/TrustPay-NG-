@@ -72,7 +72,7 @@ export default async function PayPage({
 
   const seller = await getCurrentSeller();
   const isSellerOwner = seller?.id === transaction.sellerId;
-  const isBuyerAuth = await isBuyerAuthenticated(reference, transaction.buyerTokenHash);
+  const isBuyerAuth = await isBuyerAuthenticated(reference, transaction);
   // The seller is always allowed to see the full panel; a non-owner visitor
   // needs either the buyer's token, or the order to still be a bare,
   // not-yet-paid-for checkout link (the public entry point everyone shares).

@@ -163,6 +163,25 @@ export function initiateTransfer(
   });
 }
 
+export interface TransferVerifyResult {
+  status: "success" | "failed" | "pending" | "reversed" | "otp" | string;
+  reference: string;
+  amount: number; // kobo
+}
+
+/**
+ * Independently confirms a transfer's true outcome with Paystack — used
+ * whenever initiateTransfer itself threw (network error, timeout, 5xx),
+ * since that tells us our request didn't come back clean, not whether
+ * Paystack ever actually moved the money. Never infer success/failure from
+ * the shape of our own error alone once a transfer may have been initiated.
+ */
+export function verifyTransferStatus(reference: string): Promise<TransferVerifyResult> {
+  return paystackRequest<TransferVerifyResult>(
+    `/transfer/verify/${encodeURIComponent(reference)}`
+  );
+}
+
 export interface ResolveAccountResult {
   account_number: string;
   account_name: string;

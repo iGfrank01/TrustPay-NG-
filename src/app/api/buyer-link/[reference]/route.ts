@@ -23,9 +23,10 @@ export async function GET(
   if (token) {
     const transaction = await prisma.escrowTransaction.findUnique({
       where: { reference },
-      select: { buyerTokenHash: true },
+      select: { buyerTokenHash: true, buyerTokenExpiresAt: true },
     });
-    if (transaction && secretMatches(token, transaction.buyerTokenHash)) {
+    const notExpired = !transaction?.buyerTokenExpiresAt || transaction.buyerTokenExpiresAt > new Date();
+    if (transaction && notExpired && secretMatches(token, transaction.buyerTokenHash)) {
       response.cookies.set(buyerTokenCookieName(reference), token, buyerTokenCookieOptions());
     }
   }

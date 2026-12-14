@@ -19,7 +19,7 @@ import { namesMatch } from "@/lib/nameMatch";
 import { DISPUTE_REASONS, DISPUTE_REASON_LABEL } from "@/lib/status";
 import { queueManualRefund } from "@/lib/refund";
 import { generateBuyerToken, generateDeliveryOtpSecret, decryptSecret, MAX_OTP_ATTEMPTS } from "@/lib/secretCodec";
-import { setBuyerTokenCookie, isBuyerAuthenticated, ensureBuyerLink } from "@/lib/buyerAuth";
+import { setBuyerTokenCookie, isBuyerAuthenticated, ensureBuyerLink, buyerTokenExpiry } from "@/lib/buyerAuth";
 import { checkRateLimit, ipBucket, getClientIp, RATE_LIMIT_MESSAGE } from "@/lib/rateLimit";
 import {
   markFunded,
@@ -48,6 +48,7 @@ import {
   resolveAccountNumber,
   createTransferRecipient,
   initiateTransfer,
+  verifyTransferStatus,
   refundTransaction,
   TEST_BANK_CODE,
   isPaystackTestMode,
@@ -320,6 +321,7 @@ async function saveBuyerDetails(formData: FormData) {
       buyerAccountName,
       buyerTokenHash: buyerToken.hash,
       buyerTokenEncrypted: buyerToken.encrypted,
+      buyerTokenExpiresAt: buyerTokenExpiry(),
     },
     include: { seller: true },
   });
@@ -509,6 +511,14 @@ export async function verifyDeliveryOtpAction(
     return { error: "Invalid submission" };
   }
 
+  // Defense in depth alongside the per-order 5-wrong-tries voiding in
+  // verifyDelivery: an IP throttle too, so brute-forcing the 4-digit space
+  // across many different orders (or many resend cycles on one order) from
+  // a single source is also slowed down.
+  const ip = await getClientIp();
+  const rl = await checkRateLimit(ipBucket("verify-delivery-otp", ip), 20, 60);
+  if (!rl.allowed) return { error: RATE_LIMIT_MESSAGE };
+
   const transaction = await prisma.escrowTransaction.findUnique({
     where: { reference },
   });
@@ -541,7 +551,7 @@ export async function resendDeliveryOtpAction(
 
   const transaction = await prisma.escrowTransaction.findUnique({ where: { reference } });
   if (!transaction) return { error: "Order not found" };
-  if (!(await isBuyerAuthenticated(reference, transaction.buyerTokenHash))) {
+  if (!(await isBuyerAuthenticated(reference, transaction))) {
     return { error: "This action is only available from your private order link." };
   }
   if (transaction.status !== "DISPATCHED") {
@@ -599,7 +609,7 @@ export async function buyerAuthorizeReleaseAction(
     include: { seller: true },
   });
   if (!transaction) return { error: "Order not found" };
-  if (!(await isBuyerAuthenticated(reference, transaction.buyerTokenHash))) {
+  if (!(await isBuyerAuthenticated(reference, transaction))) {
     return { error: "This action is only available from your private order link." };
   }
 
@@ -734,7 +744,7 @@ export async function confirmAndReleaseAction(
     include: { seller: true },
   });
   if (!transaction) return { error: "Order not found" };
-  if (!(await isBuyerAuthenticated(reference, transaction.buyerTokenHash))) {
+  if (!(await isBuyerAuthenticated(reference, transaction))) {
     return { error: "This action is only available from your private order link." };
   }
 
@@ -812,7 +822,7 @@ export async function raiseDisputeAction(
     include: { seller: true },
   });
   if (!transaction) return { error: "Order not found" };
-  if (!(await isBuyerAuthenticated(reference, transaction.buyerTokenHash))) {
+  if (!(await isBuyerAuthenticated(reference, transaction))) {
     return { error: "This action is only available from your private order link." };
   }
 
@@ -913,7 +923,7 @@ export async function postDisputeMessageAction(
     if (transaction.sellerId !== seller.id) return { error: "Not your order" };
     senderName = seller.businessName || seller.fullName;
   } else {
-    if (!(await isBuyerAuthenticated(reference, transaction.buyerTokenHash))) {
+    if (!(await isBuyerAuthenticated(reference, transaction))) {
       return { error: "This action is only available from your private order link." };
     }
     senderName = transaction.buyerName || "Buyer";
@@ -963,7 +973,7 @@ export async function buyerMutualReleaseAction(
     include: { seller: true },
   });
   if (!transaction) return { error: "Order not found" };
-  if (!(await isBuyerAuthenticated(reference, transaction.buyerTokenHash))) {
+  if (!(await isBuyerAuthenticated(reference, transaction))) {
     return { error: "This action is only available from your private order link." };
   }
 
@@ -1272,24 +1282,73 @@ async function processWithdrawal(seller: User): Promise<WithdrawState> {
       `[processWithdrawal] Paystack transfer failed for ${reference}: "${message}" (starter-business match: ${matchedStarterBusiness})`
     );
     if (!matchedStarterBusiness) {
-      // Real failure — reverse the debit with a CREDIT ledger entry rather
-      // than leaving the seller's wallet short with no trace.
-      await prisma.$transaction(async (tx) => {
-        const reversed = await tx.user.update({
-          where: { id: seller.id },
-          data: { walletBalance: { increment: amount } },
+      // The error above tells us our request to Paystack didn't come back
+      // clean — it does NOT tell us whether Paystack ever actually moved the
+      // money. A network timeout or a 5xx can happen *after* Paystack has
+      // already initiated the transfer; reversing the debit on that
+      // assumption would hand the seller a free duplicate payout the moment
+      // the transfer actually clears. Ask Paystack directly before touching
+      // the wallet either way.
+      let verified: Awaited<ReturnType<typeof verifyTransferStatus>> | null = null;
+      try {
+        verified = await verifyTransferStatus(reference);
+      } catch (verifyErr) {
+        console.error(
+          `[processWithdrawal] Could not verify transfer status for ${reference}`,
+          verifyErr
+        );
+      }
+
+      if (verified?.status === "success") {
+        // It went through after all — keep the debit, nothing to reverse.
+        revalidatePath("/dashboard/seller");
+        return { success: true };
+      }
+
+      if (verified?.status === "failed" || verified?.status === "reversed") {
+        // Confirmed by Paystack, not just inferred from our own error — safe
+        // to reverse the debit with a CREDIT ledger entry.
+        await prisma.$transaction(async (tx) => {
+          const reversed = await tx.user.update({
+            where: { id: seller.id },
+            data: { walletBalance: { increment: amount } },
+          });
+          await tx.ledgerEntry.create({
+            data: {
+              userId: seller.id,
+              type: "CREDIT",
+              amount,
+              balanceAfter: reversed.walletBalance,
+              description: `Withdrawal reversal — Paystack transfer failed (${reference}): ${message}`,
+            },
+          });
         });
-        await tx.ledgerEntry.create({
+        return { error: message };
+      }
+
+      // Genuinely unknown: the verify call itself failed, or Paystack still
+      // reports the transfer as pending. Guessing either way is the unsafe
+      // move (reverse a transfer that later succeeds -> duplicate payout;
+      // treat it as settled when it never happened -> seller never gets
+      // paid with no record of it). Leave the debit exactly as it is and
+      // surface it for a human to resolve against Paystack's dashboard.
+      try {
+        await prisma.payoutRequest.create({
           data: {
-            userId: seller.id,
-            type: "CREDIT",
+            sellerId: seller.id,
             amount,
-            balanceAfter: reversed.walletBalance,
-            description: `Withdrawal reversal — Paystack transfer failed (${reference}): ${message}`,
+            reference,
+            reason: `Unconfirmed transfer outcome after an error — verify against Paystack before paying again: ${message}`,
           },
         });
-      });
-      return { error: message };
+      } catch (queueErr) {
+        console.error(
+          `[processWithdrawal] Could not queue unconfirmed-transfer review for ${reference}`,
+          queueErr
+        );
+      }
+      revalidatePath("/dashboard/seller");
+      return { success: true, queued: true };
     }
     // Starter Business accounts can't send third-party payouts automatically —
     // queue it for an admin to pay out-of-band instead of failing outright.
@@ -1346,14 +1405,25 @@ export async function confirmWithdrawalOtpAction(
   const capturedHash = seller.withdrawalOtpHash;
   const valid = await verifyPassword(parsed.data.otp, capturedHash);
   if (!valid) {
-    const attempts = seller.withdrawalOtpAttempts + 1;
-    const voided = attempts >= MAX_OTP_ATTEMPTS;
-    await prisma.user.updateMany({
+    // Atomic DB-level increment, not a read-modify-write of a stale snapshot
+    // — Postgres's row lock serializes concurrent guesses so they genuinely
+    // accumulate instead of parallel requests each computing "attempts + 1"
+    // off the same number and collapsing several wrong tries into one.
+    const incremented = await prisma.user.updateMany({
       where: { id: seller.id, withdrawalOtpHash: capturedHash },
-      data: voided
-        ? { withdrawalOtpAttempts: attempts, withdrawalOtpHash: null, withdrawalOtpExpiresAt: null }
-        : { withdrawalOtpAttempts: attempts },
+      data: { withdrawalOtpAttempts: { increment: 1 } },
     });
+    let voided = false;
+    if (incremented.count === 1) {
+      const after = await prisma.user.findUniqueOrThrow({ where: { id: seller.id } });
+      voided = after.withdrawalOtpAttempts >= MAX_OTP_ATTEMPTS;
+      if (voided) {
+        await prisma.user.updateMany({
+          where: { id: seller.id, withdrawalOtpHash: capturedHash },
+          data: { withdrawalOtpHash: null, withdrawalOtpExpiresAt: null },
+        });
+      }
+    }
     return {
       error: voided
         ? "Incorrect code. Too many wrong attempts — request a new withdrawal code."

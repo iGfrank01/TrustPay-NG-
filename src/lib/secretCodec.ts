@@ -12,6 +12,22 @@ import { generateDeliveryOtp } from "./otp";
  * introduces no new env var.
  */
 
+// A missing AUTH_SECRET in production must never silently fall back to a
+// value that is sitting in plain sight in this file's own source history —
+// that would make every buyerToken/deliveryOtp ciphertext (and every signed
+// session cookie, see session-core.ts) decryptable/forgeable by anyone who
+// has read this repo. Refuse to start instead.
+if (!process.env.AUTH_SECRET) {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "AUTH_SECRET is not set. Refusing to start in production with an insecure, publicly-known fallback encryption key."
+    );
+  }
+  console.warn(
+    "[security] AUTH_SECRET is not set — using an insecure development-only fallback key. Set AUTH_SECRET before deploying."
+  );
+}
+
 const ENCRYPTION_KEY = crypto
   .createHash("sha256")
   .update(process.env.AUTH_SECRET || "dev-insecure-secret-change-me")

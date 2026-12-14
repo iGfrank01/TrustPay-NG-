@@ -9,6 +9,7 @@ import { getPlatformConfig } from "@/lib/config";
 import { getSellerOrderCap } from "@/lib/escrow";
 import { koboToNaira, formatNaira } from "@/lib/money";
 import { getAppOrigin } from "@/lib/url";
+import { encryptSecret } from "@/lib/secretCodec";
 
 const MAX_SLUG_RETRIES = 5;
 
@@ -195,7 +196,12 @@ export async function updateMetaSetupAction(
       where: { id: seller.id },
       data: {
         metaPageId: parsed.data.metaPageId,
-        metaPageAccessToken: parsed.data.metaPageAccessToken,
+        // Encrypted at rest; the plaintext metaPageAccessToken column is no
+        // longer written — a Page Access Token grants real posting/DM
+        // control of the seller's connected Page, so a DB read alone must
+        // never be enough to recover it.
+        metaPageAccessToken: null,
+        metaPageAccessTokenEncrypted: encryptSecret(parsed.data.metaPageAccessToken),
       },
     });
   } catch (err) {

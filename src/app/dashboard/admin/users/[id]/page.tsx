@@ -4,6 +4,7 @@ import { ArrowLeft } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { formatNaira } from "@/lib/money";
 import { getSignedProofUrl } from "@/lib/supabase";
+import { decryptSecret } from "@/lib/secretCodec";
 import { StatusBadge } from "@/components/StatusBadge";
 import { UserRow, type LedgerEntryView } from "../../UserRow";
 import KycReviewCard from "./KycReviewCard";
@@ -95,7 +96,7 @@ export default async function AdminUserDetailPage({
           kycTier={user.kycTier}
           kycStatus={user.kycStatus}
           kycIdType={user.kycIdType}
-          kycIdNumber={user.kycIdNumber}
+          kycIdNumber={decryptSecret(user.kycIdNumberEncrypted) ?? user.kycIdNumber}
           kycDocumentUrl={kycDocumentUrl}
           kycSubmittedAt={user.kycSubmittedAt?.toISOString() ?? null}
         />

@@ -7,6 +7,16 @@ import { decryptSecret, generateBuyerToken, secretMatches } from "@/lib/secretCo
  *  comfortably outlives the escrow/dispute lifecycle. */
 const COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 60;
 
+/** How long an issued buyer token itself (independent of the cookie) stays
+ *  valid — a safety net against a leaked link (forwarded SMS, shared
+ *  screenshot, browser history) granting access forever. Generous enough to
+ *  never interrupt a legitimate buyer mid-order. */
+export const BUYER_TOKEN_TTL_MS = 1000 * 60 * 60 * 24 * 180;
+
+export function buyerTokenExpiry(): Date {
+  return new Date(Date.now() + BUYER_TOKEN_TTL_MS);
+}
+
 export function buyerTokenCookieName(reference: string): string {
   return `tp_buyer_${reference}`;
 }
@@ -33,14 +43,17 @@ export async function getBuyerTokenFromCookie(reference: string): Promise<string
   return store.get(buyerTokenCookieName(reference))?.value ?? null;
 }
 
-/** True if the current request's cookie proves buyer identity for this order. */
+/** True if the current request's cookie proves buyer identity for this
+ *  order, and the token hasn't passed its own expiry (a leaked link isn't
+ *  valid forever, independent of however long the cookie itself survives). */
 export async function isBuyerAuthenticated(
   reference: string,
-  buyerTokenHash: string | null
+  transaction: { buyerTokenHash: string | null; buyerTokenExpiresAt: Date | null }
 ): Promise<boolean> {
-  if (!buyerTokenHash) return false;
+  if (!transaction.buyerTokenHash) return false;
+  if (transaction.buyerTokenExpiresAt && transaction.buyerTokenExpiresAt < new Date()) return false;
   const token = await getBuyerTokenFromCookie(reference);
-  return secretMatches(token, buyerTokenHash);
+  return secretMatches(token, transaction.buyerTokenHash);
 }
 
 export function buildBuyerLink(appOrigin: string, reference: string, token: string): string {
@@ -61,7 +74,11 @@ export async function ensureBuyerLink(
     const fresh = generateBuyerToken();
     await prisma.escrowTransaction.update({
       where: { id: transaction.id },
-      data: { buyerTokenHash: fresh.hash, buyerTokenEncrypted: fresh.encrypted },
+      data: {
+        buyerTokenHash: fresh.hash,
+        buyerTokenEncrypted: fresh.encrypted,
+        buyerTokenExpiresAt: buyerTokenExpiry(),
+      },
     });
     raw = fresh.raw;
   }
