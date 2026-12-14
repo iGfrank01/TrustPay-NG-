@@ -12,6 +12,28 @@ import { sendPasswordResetLink, sendSignupOtp } from "@/lib/notify";
 import { normalizeNigerianPhone } from "@/lib/phone";
 import { generateWithdrawalOtp } from "@/lib/otp";
 import { koboToNaira } from "@/lib/money";
+import { MAX_OTP_ATTEMPTS } from "@/lib/secretCodec";
+import {
+  checkRateLimit,
+  clearRateLimit,
+  emailBucket,
+  ipBucket,
+  getClientIp,
+  RATE_LIMIT_MESSAGE,
+} from "@/lib/rateLimit";
+
+/** Shared login-attempt limiter for both seller and admin sign-in: counts
+ *  every attempt (not just failures) per email and per IP, so a distributed
+ *  brute force against one account, or a single IP spraying many accounts,
+ *  both get throttled. */
+async function checkLoginRateLimit(prefix: string, email: string): Promise<string | null> {
+  const ip = await getClientIp();
+  const byEmail = await checkRateLimit(emailBucket(prefix, email), 10, 15 * 60);
+  if (!byEmail.allowed) return RATE_LIMIT_MESSAGE;
+  const byIp = await checkRateLimit(ipBucket(prefix, ip), 30, 15 * 60);
+  if (!byIp.allowed) return RATE_LIMIT_MESSAGE;
+  return null;
+}
 
 const PHONE_REGEX = /^(\+234|0)[789][01]\d{8}$/;
 
@@ -31,7 +53,7 @@ async function sendAccountSignupOtp(
 
   await prisma.user.update({
     where: { id: user.id },
-    data: { signupOtpHash, signupOtpExpiresAt },
+    data: { signupOtpHash, signupOtpExpiresAt, signupOtpAttempts: 0 },
   });
 
   const { delivered, error } = await sendSignupOtp({
@@ -120,6 +142,10 @@ export async function loginSellerAction(
   }
 
   const { email, password, phone, fullName, businessName, ref } = parsed.data;
+
+  const rateLimitError = await checkLoginRateLimit("seller-login", email);
+  if (rateLimitError) return { error: rateLimitError };
+
   const config = await getPlatformConfig();
 
   let user = await prisma.user.findUnique({ where: { email } });
@@ -201,6 +227,7 @@ export async function loginSellerAction(
     );
   }
 
+  await clearRateLimit(emailBucket("seller-login", email));
   await createSession(user.id);
   redirect("/dashboard/seller");
 }
@@ -235,11 +262,29 @@ export async function verifySignupOtpAction(
   if (!user || !user.signupOtpHash || !user.signupOtpExpiresAt) {
     return { error: "No pending verification found for this email. Please sign up again." };
   }
+  if (user.signupOtpAttempts >= MAX_OTP_ATTEMPTS) {
+    return { error: "Too many wrong attempts. Tap Resend Code to get a new one." };
+  }
   if (user.signupOtpExpiresAt < new Date()) {
     return { error: "This code has expired. Tap Resend Code to get a new one." };
   }
-  const valid = await verifyPassword(otp, user.signupOtpHash);
-  if (!valid) return { error: "Incorrect code. Please try again." };
+  const capturedHash = user.signupOtpHash;
+  const valid = await verifyPassword(otp, capturedHash);
+  if (!valid) {
+    const attempts = user.signupOtpAttempts + 1;
+    const voided = attempts >= MAX_OTP_ATTEMPTS;
+    await prisma.user.updateMany({
+      where: { id: user.id, signupOtpHash: capturedHash },
+      data: voided
+        ? { signupOtpAttempts: attempts, signupOtpHash: null, signupOtpExpiresAt: null }
+        : { signupOtpAttempts: attempts },
+    });
+    return {
+      error: voided
+        ? "Too many wrong attempts. Tap Resend Code to get a new one."
+        : "Incorrect code. Please try again.",
+    };
+  }
 
   await prisma.$transaction(async (tx) => {
     const verified = await tx.user.update({
@@ -320,6 +365,9 @@ export async function requestPasswordResetAction(
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
   }
+
+  const rateLimitError = await checkLoginRateLimit("forgot-password", parsed.data.email);
+  if (rateLimitError) return { error: rateLimitError };
 
   const user = await prisma.user.findUnique({ where: { email: parsed.data.email } });
 
@@ -417,6 +465,10 @@ export async function adminSetupAction(
     return { error: "Admin setup is not configured on this server" };
   }
 
+  const ip = await getClientIp();
+  const setupKeyRateLimit = await checkRateLimit(ipBucket("admin-setup-key", ip), 10, 15 * 60);
+  if (!setupKeyRateLimit.allowed) return { error: RATE_LIMIT_MESSAGE };
+
   const parsed = adminSetupSchema.safeParse({
     email: formData.get("email"),
     password: formData.get("password"),
@@ -484,6 +536,9 @@ export async function adminLoginAction(
     return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
   }
 
+  const rateLimitError = await checkLoginRateLimit("admin-login", parsed.data.email);
+  if (rateLimitError) return { error: rateLimitError };
+
   const user = await prisma.user.findUnique({ where: { email: parsed.data.email } });
   if (!user || user.role !== "ADMIN") {
     return { error: "No admin account found for that email" };
@@ -492,6 +547,7 @@ export async function adminLoginAction(
   const valid = await verifyPassword(parsed.data.password, user.passwordHash);
   if (!valid) return { error: "Incorrect password" };
 
+  await clearRateLimit(emailBucket("admin-login", parsed.data.email));
   await createSession(user.id);
   redirect("/dashboard/admin");
 }

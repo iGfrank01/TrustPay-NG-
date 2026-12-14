@@ -2,10 +2,12 @@ import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { verifyPaystackSignature } from "@/lib/paystack";
-import { markFunded } from "@/lib/flows";
+import { markFunded, EscrowFlowError } from "@/lib/flows";
 import { sendDeliveryOtpToBuyer, alertSellerOrderFunded } from "@/lib/notify";
 import { getPlatformConfig } from "@/lib/config";
 import { formatNaira } from "@/lib/money";
+import { decryptSecret } from "@/lib/secretCodec";
+import { ensureBuyerLink } from "@/lib/buyerAuth";
 
 interface PaystackChargeSuccessData {
   id: number;
@@ -107,34 +109,47 @@ async function processEvent(
     );
   }
 
-  const funded = await prisma.$transaction(async (tx) => {
-    await tx.webhookEvent.create({
-      data: {
-        eventId,
-        eventType: payload.event,
-        payload: payload as unknown as Prisma.InputJsonValue,
-      },
+  let funded;
+  try {
+    funded = await prisma.$transaction(async (tx) => {
+      await tx.webhookEvent.create({
+        data: {
+          eventId,
+          eventType: payload.event,
+          payload: payload as unknown as Prisma.InputJsonValue,
+        },
+      });
+      return markFunded(tx, transaction);
     });
-    return markFunded(tx, transaction);
-  });
+  } catch (err) {
+    if (err instanceof EscrowFlowError) {
+      // Lost a race to a concurrent funder (e.g. the redirect-verify
+      // fallback) — the winning caller already sent notifications.
+      return;
+    }
+    throw err;
+  }
 
   const config = await getPlatformConfig();
-  // Always the stable internal reference here, never the per-attempt
-  // Paystack one above — this is what `/pay/[reference]` actually expects.
-  const trackingUrl = `${process.env.NEXT_PUBLIC_APP_URL}/pay/${transaction.reference}`;
+  const appOrigin = process.env.NEXT_PUBLIC_APP_URL ?? "";
+  // Seller-facing link is never tokenized; buyer-facing link embeds the
+  // buyer's private token so only they can see deliveryOtp/PII/dispute room.
+  const sellerTrackingUrl = `${appOrigin}/pay/${transaction.reference}`;
+  const buyerTrackingUrl = await ensureBuyerLink(funded, appOrigin);
   const amountFormatted = formatNaira(transaction.totalPaid);
+  const otp = decryptSecret(funded.deliveryOtpEncrypted);
 
   // buyerPhone/deliveryOtp are always set by the time a transaction is
   // FUNDED: Flow B's checkout form saves buyerPhone before payment is
   // initialized, and markFunded() always generates deliveryOtp.
   await sendDeliveryOtpToBuyer({
     buyerPhone: funded.buyerPhone!,
-    otp: funded.deliveryOtp!,
+    otp: otp!,
     reference: transaction.reference,
     itemTitle: transaction.title,
     amountFormatted,
     platformName: config.platformName,
-    trackingUrl,
+    trackingUrl: buyerTrackingUrl,
   });
   await alertSellerOrderFunded({
     sellerEmail: transaction.seller.email,
@@ -143,6 +158,6 @@ async function processEvent(
     itemTitle: transaction.title,
     amountFormatted,
     platformName: config.platformName,
-    trackingUrl,
+    trackingUrl: sellerTrackingUrl,
   });
 }

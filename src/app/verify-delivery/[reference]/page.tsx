@@ -3,6 +3,7 @@ import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { getPlatformConfig } from "@/lib/config";
 import { getCurrentSeller } from "@/lib/session";
+import { decryptSecret } from "@/lib/secretCodec";
 import { OrderPageHeader } from "@/components/OrderPageHeader";
 import { OtpForm } from "./OtpForm";
 import { ClaimReleaseForm } from "./ClaimReleaseForm";
@@ -23,7 +24,7 @@ export default async function VerifyDeliveryPage({
         status: true,
         sellerId: true,
         buyerAuthorizedAt: true,
-        deliveryOtp: true,
+        deliveryOtpEncrypted: true,
       },
     }),
     getCurrentSeller(),
@@ -51,7 +52,7 @@ export default async function VerifyDeliveryPage({
             <div className="mt-6">
               <ClaimReleaseForm
                 reference={transaction.reference}
-                deliveryOtp={transaction.deliveryOtp}
+                deliveryOtp={decryptSecret(transaction.deliveryOtpEncrypted)}
               />
             </div>
           ) : transaction.status === "DISPATCHED" ? (

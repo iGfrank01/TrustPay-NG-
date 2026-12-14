@@ -4,28 +4,31 @@ import { z } from "zod";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { normalizeNigerianPhone } from "@/lib/phone";
+import { checkRateLimit, ipBucket, getClientIp, RATE_LIMIT_MESSAGE } from "@/lib/rateLimit";
+import { ensureBuyerLink } from "@/lib/buyerAuth";
+import { getAppOrigin } from "@/lib/url";
+import { getPlatformConfig } from "@/lib/config";
+import { sendOrderTrackingLinksSms } from "@/lib/notify";
 
 export interface TrackOrderState {
   error?: string;
-  matches?: {
-    reference: string;
-    title: string;
-    status: string;
-    itemAmount: string;
-  }[];
+  // Set once multiple orders matched a phone number and we've texted the
+  // private links instead of listing any order data back in this response.
+  sentToPhone?: boolean;
 }
 
 const trackSchema = z.object({
   query: z.string().min(3, "Enter your order reference or phone number"),
 });
 
-/** Looks up an order by its TRX-... reference or the buyer's phone number
- *  used at checkout. A single match goes straight to its tracking page; a
- *  phone number with several orders returns a pickable list instead. */
 export async function trackOrderAction(
   _prevState: TrackOrderState,
   formData: FormData
 ): Promise<TrackOrderState> {
+  const ip = await getClientIp();
+  const rl = await checkRateLimit(ipBucket("order-tracking", ip), 15, 60);
+  if (!rl.allowed) return { error: RATE_LIMIT_MESSAGE };
+
   const parsed = trackSchema.safeParse({ query: formData.get("query") });
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
@@ -49,7 +52,7 @@ export async function trackOrderAction(
     where: { buyerPhone: phone },
     orderBy: { createdAt: "desc" },
     take: 10,
-    select: { reference: true, title: true, status: true, itemAmount: true },
+    select: { id: true, reference: true, buyerTokenEncrypted: true },
   });
 
   if (matches.length === 0) {
@@ -59,12 +62,13 @@ export async function trackOrderAction(
     redirect(`/pay/${matches[0].reference}`);
   }
 
-  return {
-    matches: matches.map((m) => ({
-      reference: m.reference,
-      title: m.title,
-      status: m.status,
-      itemAmount: m.itemAmount.toString(),
-    })),
-  };
+  // Multiple matches: never list order titles/amounts/status to whoever
+  // typed this phone number — text the private per-order links to that
+  // phone instead, each carrying the buyer's own identity token.
+  const appOrigin = await getAppOrigin();
+  const config = await getPlatformConfig();
+  const links = await Promise.all(matches.map((m) => ensureBuyerLink(m, appOrigin)));
+  await sendOrderTrackingLinksSms({ phone, links, platformName: config.platformName });
+
+  return { sentToPhone: true };
 }

@@ -5,7 +5,9 @@ import Link from "next/link";
 import type { EscrowStatus } from "@prisma/client";
 import {
   confirmAndReleaseAction,
+  resendDeliveryOtpAction,
   type ReleaseState,
+  type VerifyOtpState,
 } from "@/app/actions/escrow";
 import { SubmitButton } from "@/components/SubmitButton";
 import { WarningNotice } from "@/components/WarningNotice";
@@ -101,6 +103,10 @@ export function Tracker({
   const [state, formAction] = useActionState(
     confirmAndReleaseAction,
     initialState
+  );
+  const [resendState, resendAction] = useActionState(
+    resendDeliveryOtpAction,
+    {} as VerifyOtpState
   );
   const [showManualOtp, setShowManualOtp] = useState(false);
   const { label: countdown, expired } = useCountdown(
@@ -200,6 +206,29 @@ export function Tracker({
             rider/seller once satisfied — entering this code releases your
             payment permanently.
           </p>
+        </div>
+      )}
+
+      {status === "DISPATCHED" && !deliveryOtp && (
+        <div className="rounded-xl bg-rose-50 p-4 text-center ring-1 ring-rose-600/20">
+          <p className="text-xs text-rose-700">
+            Your delivery code was voided after too many wrong attempts.
+            Request a fresh one before handover.
+          </p>
+          <form action={resendAction} className="mt-2">
+            <input type="hidden" name="reference" value={reference} />
+            <SubmitButton pendingText="Sending…" className="w-full">
+              Request a New Code
+            </SubmitButton>
+          </form>
+          {resendState.error && (
+            <p className="mt-2 text-xs text-rose-700">{resendState.error}</p>
+          )}
+          {resendState.success && (
+            <p className="mt-2 text-xs text-emerald-700">
+              A new code has been sent to your phone.
+            </p>
+          )}
         </div>
       )}
 

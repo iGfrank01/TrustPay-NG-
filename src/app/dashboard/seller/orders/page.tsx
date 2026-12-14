@@ -5,6 +5,7 @@ import { getPlatformConfig } from "@/lib/config";
 import { splitFee } from "@/lib/escrow";
 import { formatNaira } from "@/lib/money";
 import { getSignedProofUrl, getSignedProofUrls } from "@/lib/supabase";
+import { decryptSecret } from "@/lib/secretCodec";
 import { OrderTabs } from "../OrderTabs";
 import type { OrderCardData } from "../OrderCard";
 
@@ -71,7 +72,7 @@ export default async function SellerOrdersPage() {
         // the code at all, so showing it here is a receipt, not a security gate.
         // CLAUDE.md's "never send deliveryOtp to the seller" rule otherwise
         // still applies for every non-authorized order.
-        deliveryOtp: order.buyerAuthorizedAt ? order.deliveryOtp : null,
+        deliveryOtp: order.buyerAuthorizedAt ? decryptSecret(order.deliveryOtpEncrypted) : null,
       };
     })
   );

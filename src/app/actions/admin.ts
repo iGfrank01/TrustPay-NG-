@@ -57,22 +57,12 @@ export async function resolveDisputeForSellerAction(
   });
   if (!transaction) return { error: "Order not found" };
 
-  // PoD protection only refunds the item price — the seller keeps the
-  // delivery fee for the completed logistics leg.
-  let refundSucceeded = true;
-  try {
-    await refundTransaction(reference, nairaToKobo(transaction.itemAmount));
-  } catch (err) {
-    console.error("[resolveDisputeForSellerAction] Paystack refund failed", err);
-    refundSucceeded = false;
-  }
-
+  // Status change commits first; Paystack is only called once it has
+  // succeeded, so a failed/slow refund call can never leave the order in a
+  // half-resolved state or risk a double-refund on retry.
   try {
     await prisma.$transaction(async (tx) => {
       await resolveDisputeForSeller(tx, transaction, adminNotes);
-      if (!refundSucceeded) {
-        await queueManualRefund(tx, transaction.id, transaction.itemAmount);
-      }
       await logAdminAction(tx, {
         adminId: admin.id,
         action: "RESOLVE_DISPUTE_POD_PROTECTION",
@@ -87,6 +77,20 @@ export async function resolveDisputeForSellerAction(
     return {
       error: err instanceof Error ? err.message : "Could not resolve dispute",
     };
+  }
+
+  // PoD protection only refunds the item price — the seller keeps the
+  // delivery fee for the completed logistics leg.
+  try {
+    await refundTransaction(
+      transaction.paystackReference ?? transaction.reference,
+      nairaToKobo(transaction.itemAmount)
+    );
+  } catch (err) {
+    console.error("[resolveDisputeForSellerAction] Paystack refund failed", err);
+    await prisma.$transaction((tx) =>
+      queueManualRefund(tx, transaction.id, transaction.itemAmount)
+    );
   }
 
   revalidatePath("/dashboard/admin", "layout");
@@ -248,20 +252,9 @@ export async function resolveDisputeForBuyerAction(
   });
   if (!transaction) return { error: "Order not found" };
 
-  let refundSucceeded = true;
-  try {
-    await refundTransaction(reference);
-  } catch (err) {
-    console.error("[resolveDisputeForBuyerAction] Paystack refund failed", err);
-    refundSucceeded = false;
-  }
-
   try {
     await prisma.$transaction(async (tx) => {
       await resolveDisputeForBuyer(tx, transaction, adminNotes);
-      if (!refundSucceeded) {
-        await queueManualRefund(tx, transaction.id, transaction.totalPaid);
-      }
       await logAdminAction(tx, {
         adminId: admin.id,
         action: "RESOLVE_DISPUTE_REFUND_BUYER",
@@ -276,6 +269,15 @@ export async function resolveDisputeForBuyerAction(
     return {
       error: err instanceof Error ? err.message : "Could not resolve dispute",
     };
+  }
+
+  try {
+    await refundTransaction(transaction.paystackReference ?? transaction.reference);
+  } catch (err) {
+    console.error("[resolveDisputeForBuyerAction] Paystack refund failed", err);
+    await prisma.$transaction((tx) =>
+      queueManualRefund(tx, transaction.id, transaction.totalPaid)
+    );
   }
 
   revalidatePath("/dashboard/admin", "layout");
@@ -355,20 +357,9 @@ export async function forceRefundAction(
   const transaction = await prisma.escrowTransaction.findUnique({ where: { reference } });
   if (!transaction) return { error: "Order not found" };
 
-  let refundSucceeded = true;
-  try {
-    await refundTransaction(reference);
-  } catch (err) {
-    console.error("[forceRefundAction] Paystack refund failed", err);
-    refundSucceeded = false;
-  }
-
   try {
     await prisma.$transaction(async (tx) => {
       await forceRefundFunds(tx, transaction, adminNotes);
-      if (!refundSucceeded) {
-        await queueManualRefund(tx, transaction.id, transaction.totalPaid);
-      }
       await logAdminAction(tx, {
         adminId: admin.id,
         action: "FORCE_REFUND",
@@ -381,6 +372,15 @@ export async function forceRefundAction(
     });
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Could not force-refund" };
+  }
+
+  try {
+    await refundTransaction(transaction.paystackReference ?? transaction.reference);
+  } catch (err) {
+    console.error("[forceRefundAction] Paystack refund failed", err);
+    await prisma.$transaction((tx) =>
+      queueManualRefund(tx, transaction.id, transaction.totalPaid)
+    );
   }
 
   revalidatePath("/dashboard/admin", "layout");

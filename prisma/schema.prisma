@@ -55,6 +55,7 @@ model User {
   emailVerifiedAt        DateTime? // set once the mandatory sign-up OTP (or, pre-feature, a backfilled createdAt) is verified
   signupOtpHash          String? // scrypt hash of the current 6-digit sign-up OTP, if one is outstanding
   signupOtpExpiresAt     DateTime?
+  signupOtpAttempts      Int       @default(0) // wrong tries against the current signupOtpHash; hits 5 -> hash voided, a fresh code is required
   vendorSlug             String?   @unique // auto-generated public storefront slug, e.g. "gloria-clothing-line"
   storeBio               String? // optional short bio shown on the public /v/[slug] storefront header
   storeLocation          String? // optional e.g. "Lekki Phase 1, Lagos", shown on the public storefront header
@@ -85,6 +86,7 @@ model User {
   passwordResetExpiresAt DateTime?
   withdrawalOtpHash      String? // scrypt hash of the current 6-digit withdrawal OTP, if one is outstanding
   withdrawalOtpExpiresAt DateTime?
+  withdrawalOtpAttempts  Int       @default(0) // wrong tries against the current withdrawalOtpHash; hits 5 -> hash voided, a fresh code is required
   createdAt              DateTime  @default(now())
   updatedAt              DateTime  @updatedAt
 
@@ -115,11 +117,22 @@ model EscrowTransaction {
   upfrontAmountKobo     Int? // DEPOSIT mode only: what the buyer actually pays via Paystack (deposit + delivery fee + buyer's fee share)
   balanceOnDeliveryKobo Int? // DEPOSIT mode only: remaining item balance the buyer pays the seller directly on delivery — never escrowed
   status                EscrowStatus @default(PENDING_PAYMENT)
-  deliveryOtp           String? // 4-digit, set on funding; buyer only — never expose to seller
+  deliveryOtpHash       String? // sha256 of the 4-digit code, set on funding; compared with timingSafeEqual — never store the code itself
+  deliveryOtpEncrypted  String? // AES-256-GCM ciphertext of the same code, decryptable server-side only, so the buyer/seller UI can keep redisplaying it
+  deliveryOtpAttempts   Int          @default(0) // wrong tries against deliveryOtpHash; hits 5 -> hash voided, a fresh code is required
   dispatchProofUrl      String?
   buyerName             String? // filled at Flow B (checkout), unset while still a bare link
   deliveryAddress       String?
   buyerPhone            String?
+
+  // Per-order buyer identity token, issued the moment the buyer saves
+  // checkout details (saveBuyerDetails). Only its sha256 is a security
+  // boundary (buyerTokenHash, compared with timingSafeEqual); the encrypted
+  // copy exists purely so a later request (the funding webhook, a resend)
+  // can still embed the buyer's own private link without the raw value ever
+  // having been kept in memory across requests.
+  buyerTokenHash      String?
+  buyerTokenEncrypted String?
 
   // Buyer's own, Paystack-verified bank account — captured at checkout so a
   // refund can only ever be routed back to an account in the buyer's own
@@ -374,6 +387,19 @@ model UploadedEvidence {
   @@index([transactionId])
   @@index([perceptualHash])
   @@map("uploaded_evidence")
+}
+
+// One row per attempt against a rate-limited action, keyed by an arbitrary
+// bucket string (e.g. "login:email:someone@example.com" or "login:ip:1.2.3.4").
+// src/lib/rateLimit.ts counts rows within a sliding window per bucket; a
+// cleanup is unnecessary at this scale but cheap to add later via createdAt.
+model RateLimitHit {
+  id        String   @id @default(cuid())
+  bucket    String
+  createdAt DateTime @default(now())
+
+  @@index([bucket, createdAt])
+  @@map("rate_limit_hits")
 }
 
 // Before/after audit trail for every admin action: config edits, user

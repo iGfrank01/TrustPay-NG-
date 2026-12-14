@@ -2,10 +2,12 @@ import "server-only";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { verifyTransaction } from "@/lib/paystack";
-import { generateDeliveryOtp } from "@/lib/otp";
 import { nairaToKobo, formatNaira } from "@/lib/money";
 import { getPlatformConfig } from "@/lib/config";
 import { sendDeliveryOtpToBuyer, alertSellerOrderFunded } from "@/lib/notify";
+import { markFunded, EscrowFlowError } from "@/lib/flows";
+import { decryptSecret } from "@/lib/secretCodec";
+import { ensureBuyerLink } from "@/lib/buyerAuth";
 
 type TransactionWithSeller = Prisma.EscrowTransactionGetPayload<{
   include: {
@@ -23,10 +25,10 @@ type TransactionWithSeller = Prisma.EscrowTransactionGetPayload<{
  * (never trusts the redirect alone — anyone could craft that URL) before
  * funding it the same way the webhook would.
  *
- * Safe to call even if the webhook fires concurrently: the status flip is
- * claimed with a conditional `updateMany` (Security Rule #2, idempotent),
- * so only whichever request wins the race sends the OTP/alert, and both
- * requests return the same persisted, canonical transaction state either way.
+ * Safe to call even if the webhook fires concurrently: markFunded's own
+ * atomic `updateMany` guard means only whichever caller wins the race sends
+ * the OTP/alerts — the other catches EscrowFlowError and just re-reads the
+ * already-funded row, so both return the same persisted, canonical state.
  */
 export async function verifyPaymentOnRedirect(
   transaction: TransactionWithSeller
@@ -54,36 +56,38 @@ export async function verifyPaymentOnRedirect(
     return transaction;
   }
 
-  const { funded, won } = await prisma.$transaction(async (tx) => {
-    const claim = await tx.escrowTransaction.updateMany({
-      where: { id: transaction.id, status: "PENDING_PAYMENT" },
-      data: {
-        status: "FUNDED",
-        fundedAt: new Date(),
-        deliveryOtp: generateDeliveryOtp(),
-      },
-    });
-    const current = await tx.escrowTransaction.findUniqueOrThrow({
+  let funded;
+  let won = true;
+  try {
+    funded = await prisma.$transaction((tx) => markFunded(tx, transaction));
+  } catch (err) {
+    if (!(err instanceof EscrowFlowError)) throw err;
+    // Lost the race to a concurrent funder (the webhook, most likely) —
+    // benign; re-read the state it already committed.
+    funded = await prisma.escrowTransaction.findUniqueOrThrow({
       where: { id: transaction.id },
     });
-    return { funded: current, won: claim.count > 0 };
-  });
+    won = false;
+  }
 
   if (won) {
     const config = await getPlatformConfig();
-    const trackingUrl = `${process.env.NEXT_PUBLIC_APP_URL}/pay/${funded.reference}`;
+    const appOrigin = process.env.NEXT_PUBLIC_APP_URL ?? "";
+    const sellerTrackingUrl = `${appOrigin}/pay/${funded.reference}`;
+    const buyerTrackingUrl = await ensureBuyerLink(funded, appOrigin);
     const amountFormatted = formatNaira(transaction.totalPaid);
+    const otp = decryptSecret(funded.deliveryOtpEncrypted);
 
-    // buyerPhone/deliveryOtp are always set once FUNDED: Flow B's checkout
-    // form saves buyerPhone before payment is initialized.
+    // buyerPhone is always set once FUNDED: Flow B's checkout form saves it
+    // before payment is initialized.
     await sendDeliveryOtpToBuyer({
       buyerPhone: funded.buyerPhone!,
-      otp: funded.deliveryOtp!,
+      otp: otp!,
       reference: funded.reference,
       itemTitle: transaction.title,
       amountFormatted,
       platformName: config.platformName,
-      trackingUrl,
+      trackingUrl: buyerTrackingUrl,
     });
     await alertSellerOrderFunded({
       sellerEmail: transaction.seller.email,
@@ -92,7 +96,7 @@ export async function verifyPaymentOnRedirect(
       itemTitle: transaction.title,
       amountFormatted,
       platformName: config.platformName,
-      trackingUrl,
+      trackingUrl: sellerTrackingUrl,
     });
   }
 

@@ -3,7 +3,6 @@
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { headers } from "next/headers";
 import { Prisma, type User } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getCurrentSeller } from "@/lib/session";
@@ -19,6 +18,9 @@ import { normalizeNigerianPhone } from "@/lib/phone";
 import { namesMatch } from "@/lib/nameMatch";
 import { DISPUTE_REASONS, DISPUTE_REASON_LABEL } from "@/lib/status";
 import { queueManualRefund } from "@/lib/refund";
+import { generateBuyerToken, generateDeliveryOtpSecret, decryptSecret, MAX_OTP_ATTEMPTS } from "@/lib/secretCodec";
+import { setBuyerTokenCookie, isBuyerAuthenticated, ensureBuyerLink } from "@/lib/buyerAuth";
+import { checkRateLimit, ipBucket, getClientIp, RATE_LIMIT_MESSAGE } from "@/lib/rateLimit";
 import {
   markFunded,
   markDispatched,
@@ -220,6 +222,10 @@ export async function resolveBuyerBankAccountAction(
   bankCode: string,
   accountNumber: string
 ): Promise<{ accountName?: string; error?: string }> {
+  const ip = await getClientIp();
+  const rl = await checkRateLimit(ipBucket("bank-lookup", ip), 20, 60);
+  if (!rl.allowed) return { error: RATE_LIMIT_MESSAGE };
+
   if (!bankCode) return { error: "Select your bank" };
   if (!/^\d{10}$/.test(accountNumber)) {
     return { error: "Enter a valid 10-digit account number" };
@@ -296,6 +302,12 @@ async function saveBuyerDetails(formData: FormData) {
     };
   }
 
+  // Issue a fresh per-order buyer identity token every time checkout details
+  // are (re)saved — the caller sets the matching cookie right after this
+  // succeeds, so there's no window where an old cookie and a stale token
+  // could disagree.
+  const buyerToken = generateBuyerToken();
+
   const updated = await prisma.escrowTransaction.update({
     where: { reference },
     data: {
@@ -306,11 +318,13 @@ async function saveBuyerDetails(formData: FormData) {
       buyerBankName,
       buyerAccountNumber,
       buyerAccountName,
+      buyerTokenHash: buyerToken.hash,
+      buyerTokenEncrypted: buyerToken.encrypted,
     },
     include: { seller: true },
   });
 
-  return { transaction: updated };
+  return { transaction: updated, buyerToken: buyerToken.raw };
 }
 
 export async function initializeEscrowPaymentAction(
@@ -320,7 +334,8 @@ export async function initializeEscrowPaymentAction(
   const result = await saveBuyerDetails(formData);
   if ("error" in result) return result;
 
-  const { transaction } = result;
+  const { transaction, buyerToken } = result;
+  await setBuyerTokenCookie(transaction.reference, buyerToken);
 
   // Paystack requires an email; Flow B deliberately only collects phone, so
   // synthesize one from the phone number purely as a Paystack-side key.
@@ -339,6 +354,10 @@ export async function initializeEscrowPaymentAction(
   });
 
   const appOrigin = await getAppOrigin();
+  // ?t= survives even if Paystack's redirect chain lands on a different
+  // device/browser than the one that filled out checkout — /pay/[reference]
+  // forwards it to /api/buyer-link to re-establish the cookie there too.
+  const callbackUrl = `${appOrigin}/pay/${transaction.reference}?t=${buyerToken}`;
 
   let authorizationUrl: string;
   try {
@@ -346,7 +365,7 @@ export async function initializeEscrowPaymentAction(
       email: syntheticEmail,
       amountKobo: nairaToKobo(transaction.totalPaid),
       reference: paystackReference,
-      callbackUrl: `${appOrigin}/pay/${transaction.reference}`,
+      callbackUrl,
       metadata: { reference: transaction.reference },
     });
     authorizationUrl = init.authorization_url;
@@ -377,16 +396,19 @@ export async function devSimulatePaymentAction(
   const result = await saveBuyerDetails(formData);
   if ("error" in result) return result;
 
-  const { transaction } = result;
+  const { transaction, buyerToken } = result;
+  await setBuyerTokenCookie(transaction.reference, buyerToken);
   const funded = await prisma.$transaction((tx) => markFunded(tx, transaction));
 
   const config = await getPlatformConfig();
-  const trackingUrl = `${process.env.NEXT_PUBLIC_APP_URL}/pay/${funded.reference}`;
+  const appOrigin = process.env.NEXT_PUBLIC_APP_URL ?? "";
+  const trackingUrl = `${appOrigin}/pay/${funded.reference}?t=${buyerToken}`;
   const amountFormatted = formatNaira(transaction.totalPaid);
+  const otp = decryptSecret(funded.deliveryOtpEncrypted);
 
   await sendDeliveryOtpToBuyer({
     buyerPhone: funded.buyerPhone!,
-    otp: funded.deliveryOtp!,
+    otp: otp!,
     reference: funded.reference,
     itemTitle: transaction.title,
     amountFormatted,
@@ -400,11 +422,11 @@ export async function devSimulatePaymentAction(
     itemTitle: transaction.title,
     amountFormatted,
     platformName: config.platformName,
-    trackingUrl,
+    trackingUrl: `${appOrigin}/pay/${funded.reference}`,
   });
 
   revalidatePath(`/pay/${transaction.reference}`);
-  redirect(`/pay/${transaction.reference}`);
+  redirect(`/pay/${transaction.reference}?t=${buyerToken}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -457,12 +479,13 @@ export async function markDispatchedAction(
   );
 
   const config = await getPlatformConfig();
+  const trackingUrl = await ensureBuyerLink(transaction, await getAppOrigin());
   await alertBuyerOrderDispatched({
     buyerPhone: transaction.buyerPhone!,
     reference: transaction.reference,
     itemTitle: transaction.title,
     platformName: config.platformName,
-    trackingUrl: `${process.env.NEXT_PUBLIC_APP_URL}/pay/${transaction.reference}`,
+    trackingUrl,
   });
 
   revalidatePath("/dashboard/seller");
@@ -505,6 +528,53 @@ export async function verifyDeliveryOtpAction(
   return { success: true };
 }
 
+/** Buyer-triggered reissue of the delivery code — needed once 5 wrong rider/
+ *  seller attempts void it (see verifyDelivery in flows.ts), so the order
+ *  isn't permanently stuck. Buyer-token gated: only the buyer should be able
+ *  to invalidate the old code and mint a fresh one. */
+export async function resendDeliveryOtpAction(
+  _prevState: VerifyOtpState,
+  formData: FormData
+): Promise<VerifyOtpState> {
+  const reference = formData.get("reference");
+  if (typeof reference !== "string") return { error: "Invalid submission" };
+
+  const transaction = await prisma.escrowTransaction.findUnique({ where: { reference } });
+  if (!transaction) return { error: "Order not found" };
+  if (!(await isBuyerAuthenticated(reference, transaction.buyerTokenHash))) {
+    return { error: "This action is only available from your private order link." };
+  }
+  if (transaction.status !== "DISPATCHED") {
+    return { error: "A new code can only be requested while the order is in transit" };
+  }
+
+  const otp = generateDeliveryOtpSecret();
+  const updated = await prisma.escrowTransaction.update({
+    where: { id: transaction.id },
+    data: {
+      deliveryOtpHash: otp.hash,
+      deliveryOtpEncrypted: otp.encrypted,
+      deliveryOtpAttempts: 0,
+    },
+  });
+
+  const config = await getPlatformConfig();
+  const appOrigin = await getAppOrigin();
+  const trackingUrl = await ensureBuyerLink(updated, appOrigin);
+  await sendDeliveryOtpToBuyer({
+    buyerPhone: transaction.buyerPhone!,
+    otp: otp.raw,
+    reference: transaction.reference,
+    itemTitle: transaction.title,
+    amountFormatted: formatNaira(transaction.totalPaid),
+    platformName: config.platformName,
+    trackingUrl,
+  });
+
+  revalidatePath(`/pay/${reference}`);
+  return { success: true };
+}
+
 export interface AuthorizeReceiptState {
   error?: string;
   success?: boolean;
@@ -529,6 +599,9 @@ export async function buyerAuthorizeReleaseAction(
     include: { seller: true },
   });
   if (!transaction) return { error: "Order not found" };
+  if (!(await isBuyerAuthenticated(reference, transaction.buyerTokenHash))) {
+    return { error: "This action is only available from your private order link." };
+  }
 
   const wasAlreadyAuthorized = Boolean(transaction.buyerAuthorizedAt);
 
@@ -547,10 +620,7 @@ export async function buyerAuthorizeReleaseAction(
     }
   }
 
-  const ip =
-    (await headers()).get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    (await headers()).get("x-real-ip") ||
-    null;
+  const ip = await getClientIp();
 
   try {
     await prisma.$transaction((tx) =>
@@ -610,7 +680,8 @@ export async function claimAuthorizedReleaseAction(
   const config = await getPlatformConfig();
   const { sellerShare } = splitFee(transaction.escrowFee, transaction.feePayer);
   const payout = transaction.itemAmount.add(transaction.deliveryFee).sub(sellerShare);
-  const trackingUrl = `${await getAppOrigin()}/pay/${transaction.reference}`;
+  const appOrigin = await getAppOrigin();
+  const sellerTrackingUrl = `${appOrigin}/pay/${transaction.reference}`;
 
   await Promise.all([
     alertSellerFundsReleased({
@@ -620,17 +691,19 @@ export async function claimAuthorizedReleaseAction(
       itemTitle: transaction.title,
       payoutFormatted: formatNaira(payout),
       platformName: config.platformName,
-      trackingUrl,
+      trackingUrl: sellerTrackingUrl,
     }),
     transaction.buyerPhone
-      ? alertBuyerFundsReleased({
-          buyerPhone: transaction.buyerPhone,
-          reference: transaction.reference,
-          itemTitle: transaction.title,
-          amountFormatted: formatNaira(transaction.totalPaid),
-          platformName: config.platformName,
-          trackingUrl,
-        })
+      ? ensureBuyerLink(transaction, appOrigin).then((buyerTrackingUrl) =>
+          alertBuyerFundsReleased({
+            buyerPhone: transaction.buyerPhone!,
+            reference: transaction.reference,
+            itemTitle: transaction.title,
+            amountFormatted: formatNaira(transaction.totalPaid),
+            platformName: config.platformName,
+            trackingUrl: buyerTrackingUrl,
+          })
+        )
       : Promise.resolve(),
   ]);
 
@@ -661,6 +734,9 @@ export async function confirmAndReleaseAction(
     include: { seller: true },
   });
   if (!transaction) return { error: "Order not found" };
+  if (!(await isBuyerAuthenticated(reference, transaction.buyerTokenHash))) {
+    return { error: "This action is only available from your private order link." };
+  }
 
   try {
     await prisma.$transaction((tx) => releaseFunds(tx, transaction));
@@ -671,7 +747,8 @@ export async function confirmAndReleaseAction(
   const config = await getPlatformConfig();
   const { sellerShare } = splitFee(transaction.escrowFee, transaction.feePayer);
   const payout = transaction.itemAmount.add(transaction.deliveryFee).sub(sellerShare);
-  const trackingUrl = `${await getAppOrigin()}/pay/${transaction.reference}`;
+  const appOrigin = await getAppOrigin();
+  const sellerTrackingUrl = `${appOrigin}/pay/${transaction.reference}`;
 
   await Promise.all([
     alertSellerFundsReleased({
@@ -681,17 +758,19 @@ export async function confirmAndReleaseAction(
       itemTitle: transaction.title,
       payoutFormatted: formatNaira(payout),
       platformName: config.platformName,
-      trackingUrl,
+      trackingUrl: sellerTrackingUrl,
     }),
     transaction.buyerPhone
-      ? alertBuyerFundsReleased({
-          buyerPhone: transaction.buyerPhone,
-          reference: transaction.reference,
-          itemTitle: transaction.title,
-          amountFormatted: formatNaira(transaction.totalPaid),
-          platformName: config.platformName,
-          trackingUrl,
-        })
+      ? ensureBuyerLink(transaction, appOrigin).then((buyerTrackingUrl) =>
+          alertBuyerFundsReleased({
+            buyerPhone: transaction.buyerPhone!,
+            reference: transaction.reference,
+            itemTitle: transaction.title,
+            amountFormatted: formatNaira(transaction.totalPaid),
+            platformName: config.platformName,
+            trackingUrl: buyerTrackingUrl,
+          })
+        )
       : Promise.resolve(),
   ]);
 
@@ -733,6 +812,9 @@ export async function raiseDisputeAction(
     include: { seller: true },
   });
   if (!transaction) return { error: "Order not found" };
+  if (!(await isBuyerAuthenticated(reference, transaction.buyerTokenHash))) {
+    return { error: "This action is only available from your private order link." };
+  }
 
   const files = formData.getAll("evidence").filter((f): f is File => f instanceof File);
   if (files.length === 0) {
@@ -831,6 +913,9 @@ export async function postDisputeMessageAction(
     if (transaction.sellerId !== seller.id) return { error: "Not your order" };
     senderName = seller.businessName || seller.fullName;
   } else {
+    if (!(await isBuyerAuthenticated(reference, transaction.buyerTokenHash))) {
+      return { error: "This action is only available from your private order link." };
+    }
     senderName = transaction.buyerName || "Buyer";
   }
 
@@ -864,8 +949,7 @@ export async function postDisputeMessageAction(
  * Buyer-triggered mutual settlement: the two parties reached an agreement
  * directly, so the buyer releases funds themselves — same payout logic and
  * amount a normal buyer confirmation would give, just from DISPUTED instead
- * of DELIVERED_PENDING. Reference-only, no buyer session (established trust
- * model for every other buyer action in this app).
+ * of DELIVERED_PENDING. Requires the buyer's own order-link token.
  */
 export async function buyerMutualReleaseAction(
   _prevState: DisputeState,
@@ -879,6 +963,9 @@ export async function buyerMutualReleaseAction(
     include: { seller: true },
   });
   if (!transaction) return { error: "Order not found" };
+  if (!(await isBuyerAuthenticated(reference, transaction.buyerTokenHash))) {
+    return { error: "This action is only available from your private order link." };
+  }
 
   try {
     await prisma.$transaction((tx) =>
@@ -935,27 +1022,29 @@ export async function sellerMutualRefundAction(
   if (!transaction) return { error: "Order not found" };
   if (transaction.sellerId !== seller.id) return { error: "Not your order" };
 
-  let refundSucceeded = true;
   try {
-    await refundTransaction(reference);
-  } catch (err) {
-    console.error("[sellerMutualRefundAction] Paystack refund failed", err);
-    refundSucceeded = false;
-  }
-
-  try {
-    await prisma.$transaction(async (tx) => {
-      await resolveDisputeForBuyer(
+    await prisma.$transaction((tx) =>
+      resolveDisputeForBuyer(
         tx,
         transaction,
         "Mutual agreement — seller refunded buyer directly"
-      );
-      if (!refundSucceeded) {
-        await queueManualRefund(tx, transaction.id, transaction.totalPaid);
-      }
-    });
+      )
+    );
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Could not refund buyer" };
+  }
+
+  // Only call Paystack once the status change has committed — if the refund
+  // call fails or the process dies in between, the order is already REFUNDED
+  // and queueManualRefund below is a safe, idempotent fallback, never a
+  // double-refund risk.
+  try {
+    await refundTransaction(transaction.paystackReference ?? transaction.reference);
+  } catch (err) {
+    console.error("[sellerMutualRefundAction] Paystack refund failed", err);
+    await prisma.$transaction((tx) =>
+      queueManualRefund(tx, transaction.id, transaction.totalPaid)
+    );
   }
 
   revalidatePath(`/pay/${reference}`);
@@ -1106,7 +1195,7 @@ export async function requestWithdrawalOtpAction(
 
   await prisma.user.update({
     where: { id: seller.id },
-    data: { withdrawalOtpHash: otpHash, withdrawalOtpExpiresAt },
+    data: { withdrawalOtpHash: otpHash, withdrawalOtpExpiresAt, withdrawalOtpAttempts: 0 },
   });
 
   const { delivered, error } = await sendWithdrawalOtp({
@@ -1131,14 +1220,44 @@ export async function requestWithdrawalOtpAction(
 const STARTER_BUSINESS_REJECTION =
   /you cannot initiate third party payouts as a starter business|starter business|starter plan|third[- ]?part(?:y|ies)/i;
 
-/** The actual payout, run only once the withdrawal OTP has been verified. */
+/** The actual payout, run only once the withdrawal OTP has been verified.
+ *  Debits the wallet first (atomically guarded on sufficient balance), then
+ *  calls Paystack — reversing the debit with a ledger CREDIT entry if the
+ *  transfer genuinely fails, so money is never gone without a trace. */
 async function processWithdrawal(seller: User): Promise<WithdrawState> {
   const config = await getPlatformConfig();
   const amount = seller.walletBalance;
   const reference = `WD-${generateReference().slice(4)}`; // reuse the TRX-xxxxx-NG shape, prefixed WD
 
-  let starterBusinessReason: string | null = null;
+  try {
+    await prisma.$transaction(async (tx) => {
+      const guard = await tx.user.updateMany({
+        where: { id: seller.id, walletBalance: { gte: amount } },
+        data: { walletBalance: { decrement: amount } },
+      });
+      if (guard.count !== 1) {
+        throw new Error("INSUFFICIENT_BALANCE");
+      }
+      const updated = await tx.user.findUniqueOrThrow({ where: { id: seller.id } });
+      await tx.ledgerEntry.create({
+        data: {
+          userId: seller.id,
+          type: "DEBIT",
+          amount,
+          balanceAfter: updated.walletBalance,
+          description: `Withdrawal to ${seller.accountName ?? "bank"} (${reference})`,
+        },
+      });
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message === "INSUFFICIENT_BALANCE") {
+      return { error: "No funds available to withdraw" };
+    }
+    console.error(`[processWithdrawal] Debit failed for ${reference}`, err);
+    return { error: "Could not process withdrawal, please try again" };
+  }
 
+  let starterBusinessReason: string | null = null;
   try {
     await initiateTransfer({
       amountKobo: nairaToKobo(amount),
@@ -1153,46 +1272,40 @@ async function processWithdrawal(seller: User): Promise<WithdrawState> {
       `[processWithdrawal] Paystack transfer failed for ${reference}: "${message}" (starter-business match: ${matchedStarterBusiness})`
     );
     if (!matchedStarterBusiness) {
+      // Real failure — reverse the debit with a CREDIT ledger entry rather
+      // than leaving the seller's wallet short with no trace.
+      await prisma.$transaction(async (tx) => {
+        const reversed = await tx.user.update({
+          where: { id: seller.id },
+          data: { walletBalance: { increment: amount } },
+        });
+        await tx.ledgerEntry.create({
+          data: {
+            userId: seller.id,
+            type: "CREDIT",
+            amount,
+            balanceAfter: reversed.walletBalance,
+            description: `Withdrawal reversal — Paystack transfer failed (${reference}): ${message}`,
+          },
+        });
+      });
       return { error: message };
     }
     // Starter Business accounts can't send third-party payouts automatically —
     // queue it for an admin to pay out-of-band instead of failing outright.
+    // The debit above stays in place; it's genuinely owed, just not yet paid.
     starterBusinessReason = message;
   }
 
-  try {
-    await prisma.$transaction(async (tx) => {
-      const updated = await tx.user.update({
-        where: { id: seller.id },
-        data: { walletBalance: { decrement: amount } },
+  if (starterBusinessReason) {
+    try {
+      await prisma.payoutRequest.create({
+        data: { sellerId: seller.id, amount, reference, reason: starterBusinessReason },
       });
-      await tx.ledgerEntry.create({
-        data: {
-          userId: seller.id,
-          type: "DEBIT",
-          amount,
-          balanceAfter: updated.walletBalance,
-          description: `Withdrawal to ${seller.accountName ?? "bank"} (${reference})`,
-        },
-      });
-      if (starterBusinessReason) {
-        await tx.payoutRequest.create({
-          data: {
-            sellerId: seller.id,
-            amount,
-            reference,
-            reason: starterBusinessReason,
-          },
-        });
-      }
-    });
-  } catch (err) {
-    console.error(`[processWithdrawal] DB transaction failed for ${reference}`, err);
-    return {
-      error: starterBusinessReason
-        ? "Could not queue the withdrawal request, please try again"
-        : "Transfer succeeded with Paystack but recording it failed — contact support",
-    };
+    } catch (err) {
+      console.error(`[processWithdrawal] Could not queue manual payout for ${reference}`, err);
+      return { error: "Could not queue the withdrawal request, please try again" };
+    }
   }
 
   revalidatePath("/dashboard/seller");
@@ -1219,23 +1332,46 @@ export async function confirmWithdrawalOtpAction(
   if (!seller.withdrawalOtpHash || !seller.withdrawalOtpExpiresAt) {
     return { error: "Request a new withdrawal code first" };
   }
+  if (seller.withdrawalOtpAttempts >= MAX_OTP_ATTEMPTS) {
+    return { error: "Too many wrong attempts — request a new withdrawal code" };
+  }
   if (new Date() >= seller.withdrawalOtpExpiresAt) {
     await prisma.user.update({
       where: { id: seller.id },
-      data: { withdrawalOtpHash: null, withdrawalOtpExpiresAt: null },
+      data: { withdrawalOtpHash: null, withdrawalOtpExpiresAt: null, withdrawalOtpAttempts: 0 },
     });
     return { error: "That code has expired — request a new one" };
   }
 
-  const valid = await verifyPassword(parsed.data.otp, seller.withdrawalOtpHash);
-  if (!valid) return { error: "Incorrect code" };
+  const capturedHash = seller.withdrawalOtpHash;
+  const valid = await verifyPassword(parsed.data.otp, capturedHash);
+  if (!valid) {
+    const attempts = seller.withdrawalOtpAttempts + 1;
+    const voided = attempts >= MAX_OTP_ATTEMPTS;
+    await prisma.user.updateMany({
+      where: { id: seller.id, withdrawalOtpHash: capturedHash },
+      data: voided
+        ? { withdrawalOtpAttempts: attempts, withdrawalOtpHash: null, withdrawalOtpExpiresAt: null }
+        : { withdrawalOtpAttempts: attempts },
+    });
+    return {
+      error: voided
+        ? "Incorrect code. Too many wrong attempts — request a new withdrawal code."
+        : "Incorrect code",
+    };
+  }
 
-  // One-time use: clear it immediately so it can't be replayed, before
-  // re-checking eligibility against fresh balance/config and processing.
-  await prisma.user.update({
-    where: { id: seller.id },
-    data: { withdrawalOtpHash: null, withdrawalOtpExpiresAt: null },
+  // One-time use: consume atomically, conditioned on the exact hash we just
+  // verified, so two concurrent requests holding the same valid OTP can't
+  // both pass this check before either clears it (the double-payout TOCTOU
+  // the plain unconditional update above used to allow).
+  const consumed = await prisma.user.updateMany({
+    where: { id: seller.id, withdrawalOtpHash: capturedHash },
+    data: { withdrawalOtpHash: null, withdrawalOtpExpiresAt: null, withdrawalOtpAttempts: 0 },
   });
+  if (consumed.count !== 1) {
+    return { error: "This code has already been used — request a new one" };
+  }
 
   const fresh = await prisma.user.findUniqueOrThrow({ where: { id: seller.id } });
   const eligibility = await checkWithdrawalEligibility(fresh);

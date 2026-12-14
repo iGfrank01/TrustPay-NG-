@@ -1,4 +1,4 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { formatNaira, koboToNaira } from "@/lib/money";
 import { splitFee } from "@/lib/escrow";
@@ -13,20 +13,30 @@ import { OrderPageHeader } from "@/components/OrderPageHeader";
 import { SellerConversionCard } from "@/components/SellerConversionCard";
 import { Footer } from "@/app/(marketing)/_components/Footer";
 import { DISPUTE_REASON_LABEL, type DisputeReason } from "@/lib/status";
+import { decryptSecret } from "@/lib/secretCodec";
+import { isBuyerAuthenticated } from "@/lib/buyerAuth";
 import { CheckoutForm } from "./CheckoutForm";
 import { Tracker } from "./Tracker";
 import { SellerTrustBadge } from "./SellerTrustBadge";
 import { SellerOrderActions } from "./SellerOrderActions";
+import { PrivateOrderNotice } from "./PrivateOrderNotice";
 
 export default async function PayPage({
   params,
   searchParams,
 }: {
   params: Promise<{ reference: string }>;
-  searchParams: Promise<{ trxref?: string; reference?: string }>;
+  searchParams: Promise<{ trxref?: string; reference?: string; t?: string }>;
 }) {
   const { reference } = await params;
   const sp = await searchParams;
+
+  // A Server Component can't call cookies().set() itself — hand off to a
+  // Route Handler that validates ?t= against buyerTokenHash and sets the
+  // httpOnly cookie, then lands back here with a clean URL.
+  if (sp.t) {
+    redirect(`/api/buyer-link/${reference}?t=${sp.t}`);
+  }
 
   let transaction = await prisma.escrowTransaction.findUnique({
     where: { reference },
@@ -62,6 +72,12 @@ export default async function PayPage({
 
   const seller = await getCurrentSeller();
   const isSellerOwner = seller?.id === transaction.sellerId;
+  const isBuyerAuth = await isBuyerAuthenticated(reference, transaction.buyerTokenHash);
+  // The seller is always allowed to see the full panel; a non-owner visitor
+  // needs either the buyer's token, or the order to still be a bare,
+  // not-yet-paid-for checkout link (the public entry point everyone shares).
+  const canViewFullOrder =
+    isSellerOwner || isBuyerAuth || transaction.status === "PENDING_PAYMENT";
 
   let banks: BankListItem[] = [];
   if (transaction.status === "PENDING_PAYMENT" && !isSellerOwner) {
@@ -74,14 +90,18 @@ export default async function PayPage({
 
   // The bucket is private — every stored proof/evidence value is an object
   // path, never resolved into a displayable URL until the exact moment it's
-  // rendered, as a short-lived signed link.
+  // rendered, as a short-lived signed link. Skip this entirely for a visitor
+  // who can't view the full order — no point minting signed URLs for
+  // evidence that will never be rendered to them.
   const [signedDispatchProofUrl, signedDisputeEvidenceUrls, signedMessageEvidenceUrls] =
-    await Promise.all([
-      getSignedProofUrl(transaction.dispatchProofUrl),
-      getSignedProofUrls(transaction.dispute?.evidenceUrls ?? []),
-      getSignedProofUrls(transaction.dispute?.messages.map((m) => m.evidenceUrl) ?? []),
-    ]);
-  const disputeView = transaction.dispute
+    canViewFullOrder
+      ? await Promise.all([
+          getSignedProofUrl(transaction.dispatchProofUrl),
+          getSignedProofUrls(transaction.dispute?.evidenceUrls ?? []),
+          getSignedProofUrls(transaction.dispute?.messages.map((m) => m.evidenceUrl) ?? []),
+        ])
+      : [null, [], []];
+  const disputeView = canViewFullOrder && transaction.dispute
     ? {
         reasonLabel:
           DISPUTE_REASON_LABEL[transaction.dispute.reason as DisputeReason] ??
@@ -246,7 +266,11 @@ export default async function PayPage({
             buyerName={transaction.buyerName}
             buyerPhone={transaction.buyerPhone}
             buyerAuthorizedAt={transaction.buyerAuthorizedAt?.toISOString() ?? null}
-            deliveryOtp={transaction.buyerAuthorizedAt ? transaction.deliveryOtp : null}
+            deliveryOtp={
+              transaction.buyerAuthorizedAt
+                ? decryptSecret(transaction.deliveryOtpEncrypted)
+                : null
+            }
             dispatchProofUrl={signedDispatchProofUrl}
             platformName={config.platformName}
             dispute={disputeView}
@@ -257,11 +281,13 @@ export default async function PayPage({
             banks={banks}
             showDevSimulate={process.env.NODE_ENV === "development"}
           />
+        ) : !isBuyerAuth ? (
+          <PrivateOrderNotice />
         ) : (
           <Tracker
             reference={transaction.reference}
             status={transaction.status}
-            deliveryOtp={transaction.deliveryOtp}
+            deliveryOtp={decryptSecret(transaction.deliveryOtpEncrypted)}
             autoReleaseAt={transaction.autoReleaseAt?.toISOString() ?? null}
             platformName={config.platformName}
             title={transaction.title}

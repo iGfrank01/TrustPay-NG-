@@ -224,6 +224,22 @@ export async function alertAdminDisputeOpened(
   }
 }
 
+/** Homepage "Track Your Order" phone lookup, when it matches more than one
+ *  order: never list order titles/amounts/status back to whoever typed the
+ *  phone number (it isn't a secret — anyone could type someone else's), text
+ *  the private per-order links to that phone instead. */
+export async function sendOrderTrackingLinksSms(params: {
+  phone: string;
+  links: string[];
+  platformName: string;
+}): Promise<void> {
+  const text = `${params.platformName}: your orders — ${params.links.join(" | ")}`;
+  const sent = await sendSms({ to: params.phone, text, platformName: params.platformName });
+  if (!sent.ok) {
+    console.log(`[notify] order tracking links for ${params.phone}: ${params.links.join(", ")}`);
+  }
+}
+
 /** Second factor before a bank withdrawal is processed — email first, SMS fallback. */
 export async function sendWithdrawalOtp(params: {
   email: string;

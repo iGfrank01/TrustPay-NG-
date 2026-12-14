@@ -1,11 +1,17 @@
 import type { Prisma, EscrowTransaction } from "@prisma/client";
-import { generateDeliveryOtp } from "@/lib/otp";
+import { generateDeliveryOtpSecret, secretMatches, MAX_OTP_ATTEMPTS } from "@/lib/secretCodec";
 import { splitFee } from "@/lib/escrow";
 
 /**
  * Core escrow state transitions (Flows B–D), each taking a Prisma transaction
  * client so the caller controls atomicity and can add its own checks
  * (ownership, idempotency records, etc.) inside the same transaction.
+ *
+ * Every transition below guards its status change with an atomic
+ * `updateMany({ where: { id, status: <expected> } })` and checks
+ * `count === 1` BEFORE any wallet/ledger write. The `transaction` argument is
+ * always a pre-transaction (possibly stale) read — safe to use for its
+ * immutable fields (amounts, fee %, ids), never trusted for `status` itself.
  */
 
 export class EscrowFlowError extends Error {}
@@ -22,18 +28,33 @@ function escrowedItemAmount(transaction: EscrowTransaction) {
   return transaction.itemAmount.mul(transaction.depositPercent).div(100);
 }
 
-/** Flow B: payment confirmed -> FUNDED, buyer's delivery OTP is generated. */
+/** Flow B: payment confirmed -> FUNDED, buyer's delivery OTP is generated
+ *  (hashed + encrypted, never stored as plaintext). */
 export async function markFunded(
   tx: Prisma.TransactionClient,
   transaction: EscrowTransaction
 ): Promise<EscrowTransaction> {
   if (transaction.status !== "PENDING_PAYMENT") return transaction; // idempotent no-op
 
-  const deliveryOtp = generateDeliveryOtp();
-  return tx.escrowTransaction.update({
-    where: { id: transaction.id },
-    data: { status: "FUNDED", fundedAt: new Date(), deliveryOtp },
+  const otp = generateDeliveryOtpSecret();
+  const fundedAt = new Date();
+  const data = {
+    status: "FUNDED" as const,
+    fundedAt,
+    deliveryOtpHash: otp.hash,
+    deliveryOtpEncrypted: otp.encrypted,
+    deliveryOtpAttempts: 0,
+  };
+
+  const guard = await tx.escrowTransaction.updateMany({
+    where: { id: transaction.id, status: "PENDING_PAYMENT" },
+    data,
   });
+  if (guard.count !== 1) {
+    throw new EscrowFlowError(`Cannot mark funded from status ${transaction.status}`);
+  }
+
+  return { ...transaction, ...data };
 }
 
 /** Flow C (part 1): seller ships -> DISPATCHED, proof attached. */
@@ -43,19 +64,26 @@ export async function markDispatched(
   dispatchProofUrl: string
 ): Promise<EscrowTransaction> {
   if (transaction.status !== "FUNDED") {
-    throw new EscrowFlowError(
-      `Cannot mark dispatched from status ${transaction.status}`
-    );
+    throw new EscrowFlowError(`Cannot mark dispatched from status ${transaction.status}`);
   }
 
-  return tx.escrowTransaction.update({
-    where: { id: transaction.id },
-    data: { status: "DISPATCHED", dispatchedAt: new Date(), dispatchProofUrl },
+  const dispatchedAt = new Date();
+  const data = { status: "DISPATCHED" as const, dispatchedAt, dispatchProofUrl };
+
+  const guard = await tx.escrowTransaction.updateMany({
+    where: { id: transaction.id, status: "FUNDED" },
+    data,
   });
+  if (guard.count !== 1) {
+    throw new EscrowFlowError(`Cannot mark dispatched from status ${transaction.status}`);
+  }
+
+  return { ...transaction, ...data };
 }
 
 /** Flow C (part 2): rider/seller enters the buyer's OTP -> inspection window starts.
- *  `autoReleaseHours` comes from PlatformConfig at the call site — never hardcode it here. */
+ *  `autoReleaseHours` comes from PlatformConfig at the call site — never hardcode it here.
+ *  5 wrong tries voids the code (deliveryOtpHash cleared); a fresh one must be issued. */
 export async function verifyDelivery(
   tx: Prisma.TransactionClient,
   transaction: EscrowTransaction,
@@ -63,23 +91,43 @@ export async function verifyDelivery(
   autoReleaseHours: number
 ): Promise<EscrowTransaction> {
   if (transaction.status !== "DISPATCHED") {
+    throw new EscrowFlowError(`Cannot verify delivery from status ${transaction.status}`);
+  }
+  if (!transaction.deliveryOtpHash || transaction.deliveryOtpAttempts >= MAX_OTP_ATTEMPTS) {
     throw new EscrowFlowError(
-      `Cannot verify delivery from status ${transaction.status}`
+      "This delivery code has been voided. Ask the buyer to request a new one."
     );
   }
-  if (otp !== transaction.deliveryOtp) {
-    throw new EscrowFlowError("Incorrect delivery code");
+
+  if (!secretMatches(otp, transaction.deliveryOtpHash)) {
+    const attempts = transaction.deliveryOtpAttempts + 1;
+    const voided = attempts >= MAX_OTP_ATTEMPTS;
+    await tx.escrowTransaction.update({
+      where: { id: transaction.id },
+      data: voided
+        ? { deliveryOtpAttempts: attempts, deliveryOtpHash: null, deliveryOtpEncrypted: null }
+        : { deliveryOtpAttempts: attempts },
+    });
+    throw new EscrowFlowError(
+      voided
+        ? "Incorrect delivery code. Too many wrong attempts — this code is now voided; ask the buyer to request a new one."
+        : "Incorrect delivery code"
+    );
   }
 
   const deliveredAt = new Date();
-  const autoReleaseAt = new Date(
-    deliveredAt.getTime() + autoReleaseHours * 60 * 60 * 1000
-  );
+  const autoReleaseAt = new Date(deliveredAt.getTime() + autoReleaseHours * 60 * 60 * 1000);
+  const data = { status: "DELIVERED_PENDING" as const, deliveredAt, autoReleaseAt };
 
-  return tx.escrowTransaction.update({
-    where: { id: transaction.id },
-    data: { status: "DELIVERED_PENDING", deliveredAt, autoReleaseAt },
+  const guard = await tx.escrowTransaction.updateMany({
+    where: { id: transaction.id, status: "DISPATCHED" },
+    data,
   });
+  if (guard.count !== 1) {
+    throw new EscrowFlowError(`Cannot verify delivery from status ${transaction.status}`);
+  }
+
+  return { ...transaction, ...data };
 }
 
 /**
@@ -87,6 +135,8 @@ export async function verifyDelivery(
  * /pay/[reference] while DISPATCHED — no OTP retyping, no 24h wait. Records
  * who/when so the seller's later claim is auditable, but does NOT move money
  * itself; the seller still has to tap "Release Funds Now" to actually claim.
+ * No payout here, so the plain idempotent-no-op check is enough — the actual
+ * money-moving step (claimAuthorizedRelease) carries its own atomic guard.
  */
 export async function buyerAuthorizeReceipt(
   tx: Prisma.TransactionClient,
@@ -122,6 +172,17 @@ export async function claimAuthorizedRelease(
     );
   }
 
+  const completedAt = new Date();
+  const guard = await tx.escrowTransaction.updateMany({
+    where: { id: transaction.id, status: "DISPATCHED", buyerAuthorizedAt: { not: null } },
+    data: { status: "COMPLETED", completedAt },
+  });
+  if (guard.count !== 1) {
+    throw new EscrowFlowError(
+      `Cannot claim authorized release from status ${transaction.status}`
+    );
+  }
+
   const { sellerShare } = splitFee(transaction.escrowFee, transaction.feePayer);
   const payout = escrowedItemAmount(transaction)
     .add(transaction.deliveryFee)
@@ -143,10 +204,7 @@ export async function claimAuthorizedRelease(
     },
   });
 
-  return tx.escrowTransaction.update({
-    where: { id: transaction.id },
-    data: { status: "COMPLETED", completedAt: new Date() },
-  });
+  return { ...transaction, status: "COMPLETED" as const, completedAt };
 }
 
 /** Flow D: buyer confirms, or the 24h timer expires -> funds land in seller's wallet. */
@@ -155,6 +213,17 @@ export async function releaseFunds(
   transaction: EscrowTransaction
 ): Promise<EscrowTransaction> {
   if (transaction.status !== "DELIVERED_PENDING") {
+    throw new EscrowFlowError(
+      `Cannot release funds from status ${transaction.status}`
+    );
+  }
+
+  const completedAt = new Date();
+  const guard = await tx.escrowTransaction.updateMany({
+    where: { id: transaction.id, status: "DELIVERED_PENDING" },
+    data: { status: "COMPLETED", completedAt },
+  });
+  if (guard.count !== 1) {
     throw new EscrowFlowError(
       `Cannot release funds from status ${transaction.status}`
     );
@@ -181,10 +250,7 @@ export async function releaseFunds(
     },
   });
 
-  return tx.escrowTransaction.update({
-    where: { id: transaction.id },
-    data: { status: "COMPLETED", completedAt: new Date() },
-  });
+  return { ...transaction, status: "COMPLETED" as const, completedAt };
 }
 
 // ---------------------------------------------------------------------------
@@ -221,6 +287,16 @@ export async function raiseDispute(
     throw new EscrowFlowError("The inspection window has closed");
   }
 
+  const guard = await tx.escrowTransaction.updateMany({
+    where: { id: transaction.id, status: { in: DISPUTABLE_STATUSES } },
+    data: { status: "DISPUTED" },
+  });
+  if (guard.count !== 1) {
+    throw new EscrowFlowError(
+      `Cannot open a dispute from status ${transaction.status}`
+    );
+  }
+
   await tx.dispute.create({
     data: {
       transactionId: transaction.id,
@@ -230,10 +306,7 @@ export async function raiseDispute(
     },
   });
 
-  return tx.escrowTransaction.update({
-    where: { id: transaction.id },
-    data: { status: "DISPUTED" },
-  });
+  return { ...transaction, status: "DISPUTED" as const };
 }
 
 /**
@@ -248,6 +321,15 @@ export async function resolveDisputeForSeller(
   adminNotes: string
 ): Promise<EscrowTransaction> {
   if (transaction.status !== "DISPUTED") {
+    throw new EscrowFlowError(`Cannot resolve from status ${transaction.status}`);
+  }
+
+  const completedAt = new Date();
+  const guard = await tx.escrowTransaction.updateMany({
+    where: { id: transaction.id, status: "DISPUTED" },
+    data: { status: "COMPLETED", completedAt },
+  });
+  if (guard.count !== 1) {
     throw new EscrowFlowError(`Cannot resolve from status ${transaction.status}`);
   }
 
@@ -272,10 +354,7 @@ export async function resolveDisputeForSeller(
     data: { status: "RESOLVED_SELLER", adminNotes },
   });
 
-  return tx.escrowTransaction.update({
-    where: { id: transaction.id },
-    data: { status: "COMPLETED", completedAt: new Date() },
-  });
+  return { ...transaction, status: "COMPLETED" as const, completedAt };
 }
 
 /**
@@ -289,6 +368,15 @@ export async function resolveDisputeReleaseToSeller(
   adminNotes: string
 ): Promise<EscrowTransaction> {
   if (transaction.status !== "DISPUTED") {
+    throw new EscrowFlowError(`Cannot resolve from status ${transaction.status}`);
+  }
+
+  const completedAt = new Date();
+  const guard = await tx.escrowTransaction.updateMany({
+    where: { id: transaction.id, status: "DISPUTED" },
+    data: { status: "COMPLETED", completedAt },
+  });
+  if (guard.count !== 1) {
     throw new EscrowFlowError(`Cannot resolve from status ${transaction.status}`);
   }
 
@@ -318,10 +406,7 @@ export async function resolveDisputeReleaseToSeller(
     data: { status: "RESOLVED_SELLER_FULL", adminNotes },
   });
 
-  return tx.escrowTransaction.update({
-    where: { id: transaction.id },
-    data: { status: "COMPLETED", completedAt: new Date() },
-  });
+  return { ...transaction, status: "COMPLETED" as const, completedAt };
 }
 
 const FORCE_RELEASABLE_STATUSES: EscrowTransaction["status"][] = [
@@ -341,6 +426,17 @@ export async function forceReleaseFunds(
   adminNotes: string
 ): Promise<EscrowTransaction> {
   if (!FORCE_RELEASABLE_STATUSES.includes(transaction.status)) {
+    throw new EscrowFlowError(
+      `Cannot force-release from status ${transaction.status}`
+    );
+  }
+
+  const completedAt = new Date();
+  const guard = await tx.escrowTransaction.updateMany({
+    where: { id: transaction.id, status: { in: FORCE_RELEASABLE_STATUSES } },
+    data: { status: "COMPLETED", completedAt },
+  });
+  if (guard.count !== 1) {
     throw new EscrowFlowError(
       `Cannot force-release from status ${transaction.status}`
     );
@@ -367,10 +463,7 @@ export async function forceReleaseFunds(
     },
   });
 
-  return tx.escrowTransaction.update({
-    where: { id: transaction.id },
-    data: { status: "COMPLETED", completedAt: new Date() },
-  });
+  return { ...transaction, status: "COMPLETED" as const, completedAt };
 }
 
 const FORCE_REFUNDABLE_STATUSES: EscrowTransaction["status"][] = [
@@ -392,6 +485,16 @@ export async function forceRefundFunds(
     );
   }
 
+  const guard = await tx.escrowTransaction.updateMany({
+    where: { id: transaction.id, status: { in: FORCE_REFUNDABLE_STATUSES } },
+    data: { status: "REFUNDED" },
+  });
+  if (guard.count !== 1) {
+    throw new EscrowFlowError(
+      `Cannot force-refund from status ${transaction.status}`
+    );
+  }
+
   if (transaction.status === "DISPUTED") {
     await tx.dispute.update({
       where: { transactionId: transaction.id },
@@ -399,10 +502,7 @@ export async function forceRefundFunds(
     });
   }
 
-  return tx.escrowTransaction.update({
-    where: { id: transaction.id },
-    data: { status: "REFUNDED" },
-  });
+  return { ...transaction, status: "REFUNDED" as const };
 }
 
 /** Admin resolves in the buyer's favor: item was wrong/damaged -> full refund. */
@@ -415,13 +515,18 @@ export async function resolveDisputeForBuyer(
     throw new EscrowFlowError(`Cannot resolve from status ${transaction.status}`);
   }
 
+  const guard = await tx.escrowTransaction.updateMany({
+    where: { id: transaction.id, status: "DISPUTED" },
+    data: { status: "REFUNDED" },
+  });
+  if (guard.count !== 1) {
+    throw new EscrowFlowError(`Cannot resolve from status ${transaction.status}`);
+  }
+
   await tx.dispute.update({
     where: { transactionId: transaction.id },
     data: { status: "RESOLVED_BUYER", adminNotes },
   });
 
-  return tx.escrowTransaction.update({
-    where: { id: transaction.id },
-    data: { status: "REFUNDED" },
-  });
+  return { ...transaction, status: "REFUNDED" as const };
 }
