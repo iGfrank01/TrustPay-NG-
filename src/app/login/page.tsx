@@ -21,6 +21,7 @@ export default async function LoginPage() {
           <LoginForm
             allowNewSignups={config.allowNewSignups}
             signupOtpResendCooldownSeconds={config.signupOtpResendCooldownSeconds}
+            platformName={config.platformName}
           />
         </Suspense>
       </div>

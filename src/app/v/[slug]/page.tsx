@@ -10,6 +10,7 @@ import { waLink } from "@/lib/whatsapp";
 import { OrderPageHeader } from "@/components/OrderPageHeader";
 import { SellerConversionCard } from "@/components/SellerConversionCard";
 import { SellerTrustBadge } from "@/app/pay/[reference]/SellerTrustBadge";
+import { Footer } from "@/app/(marketing)/_components/Footer";
 
 const FUNDED_OR_LATER = [
   "FUNDED",
@@ -221,6 +222,7 @@ export default async function VendorStorefrontPage({
 
         <SellerConversionCard allowNewSignups={config.allowNewSignups} ownerId={seller.id} />
       </div>
+      <Footer platformName={config.platformName} />
     </div>
   );
 }

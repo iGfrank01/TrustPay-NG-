@@ -15,9 +15,11 @@ type Mode = "signin" | "signup";
 export function LoginForm({
   allowNewSignups,
   signupOtpResendCooldownSeconds,
+  platformName,
 }: {
   allowNewSignups: boolean;
   signupOtpResendCooldownSeconds: number;
+  platformName: string;
 }) {
   const [state, formAction] = useActionState(loginSellerAction, initialState);
   const searchParams = useSearchParams();
@@ -170,6 +172,24 @@ export function LoginForm({
         >
           {mode === "signin" ? "Sign In to Dashboard" : "Create Seller Account"}
         </SubmitButton>
+
+        {mode === "signup" && (
+          <p className="text-center text-xs text-slate-400">
+            By creating an account, you agree to {platformName}&apos;s{" "}
+            <Link href="/terms" className="font-medium text-brand hover:underline">
+              Terms of Service
+            </Link>
+            ,{" "}
+            <Link href="/privacy" className="font-medium text-brand hover:underline">
+              Privacy Policy
+            </Link>
+            , and{" "}
+            <Link href="/escrow-policy" className="font-medium text-brand hover:underline">
+              Escrow Policy
+            </Link>
+            .
+          </p>
+        )}
       </form>
     </div>
   );

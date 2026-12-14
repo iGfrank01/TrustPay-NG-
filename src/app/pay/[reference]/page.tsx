@@ -11,6 +11,7 @@ import { getSignedProofUrl, getSignedProofUrls } from "@/lib/supabase";
 import { listBanks, type BankListItem } from "@/lib/paystack";
 import { OrderPageHeader } from "@/components/OrderPageHeader";
 import { SellerConversionCard } from "@/components/SellerConversionCard";
+import { Footer } from "@/app/(marketing)/_components/Footer";
 import { DISPUTE_REASON_LABEL, type DisputeReason } from "@/lib/status";
 import { CheckoutForm } from "./CheckoutForm";
 import { Tracker } from "./Tracker";
@@ -290,6 +291,7 @@ export default async function PayPage({
         ownerId={transaction.sellerId}
       />
       </div>
+      <Footer platformName={config.platformName} />
     </div>
   );
 }
