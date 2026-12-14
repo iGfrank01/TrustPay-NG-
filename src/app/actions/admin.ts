@@ -4,7 +4,7 @@ import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import type { EscrowTransaction } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { getCurrentAdmin } from "@/lib/session";
+import { getCurrentAdmin, bumpSessionVersion, createSession } from "@/lib/session";
 import {
   resolveDisputeForSeller,
   resolveDisputeReleaseToSeller,
@@ -17,7 +17,7 @@ import { refundTransaction } from "@/lib/paystack";
 import { nairaToKobo, koboToNaira } from "@/lib/money";
 import { getPlatformConfig, revalidatePlatformConfig } from "@/lib/config";
 import { logAdminAction } from "@/lib/audit";
-import { hashPassword } from "@/lib/password";
+import { hashPassword, verifyPassword } from "@/lib/password";
 import {
   queueManualRefund,
   markRefundPending,
@@ -1207,6 +1207,10 @@ export async function resetUserPasswordAction(
   const parsed = userIdSchema.safeParse({ userId: formData.get("userId") });
   if (!parsed.success) return { error: "Invalid user" };
 
+  if (parsed.data.userId === admin.id) {
+    return { error: "Use \"Change my password\" in Security Settings for your own account" };
+  }
+
   const target = await prisma.user.findUnique({ where: { id: parsed.data.userId } });
   if (!target) return { error: "User not found" };
 
@@ -1215,6 +1219,7 @@ export async function resetUserPasswordAction(
 
   await prisma.$transaction(async (tx) => {
     await tx.user.update({ where: { id: target.id }, data: { passwordHash } });
+    await bumpSessionVersion(tx, target.id);
     await logAdminAction(tx, {
       adminId: admin.id,
       action: "RESET_PASSWORD",
@@ -1225,7 +1230,60 @@ export async function resetUserPasswordAction(
   });
 
   revalidatePath(`/dashboard/admin/users/${target.id}`);
+  revalidatePath("/dashboard/admin/security");
   return { newPassword };
+}
+
+export interface ChangeOwnPasswordState {
+  error?: string;
+  success?: boolean;
+}
+
+const changeOwnPasswordSchema = z.object({
+  currentPassword: z.string().min(1, "Enter your current password"),
+  newPassword: z.string().min(8, "New password must be at least 8 characters"),
+});
+
+/** Self-service password change for the signed-in admin. Requires the
+ *  current password as proof of possession (unlike resetUserPasswordAction,
+ *  which an admin uses on *other* accounts and which has no such proof).
+ *  Bumps sessionVersion to sign out every other active session for this
+ *  account, then re-issues a fresh one so the admin doing the change stays
+ *  signed in. */
+export async function changeOwnPasswordAction(
+  _prevState: ChangeOwnPasswordState,
+  formData: FormData
+): Promise<ChangeOwnPasswordState> {
+  const admin = await getCurrentAdmin();
+  if (!admin) return { error: "Please sign in as an admin" };
+
+  const parsed = changeOwnPasswordSchema.safeParse({
+    currentPassword: formData.get("currentPassword"),
+    newPassword: formData.get("newPassword"),
+  });
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+
+  const valid = await verifyPassword(parsed.data.currentPassword, admin.passwordHash);
+  if (!valid) return { error: "Current password is incorrect" };
+
+  const passwordHash = await hashPassword(parsed.data.newPassword);
+
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({ where: { id: admin.id }, data: { passwordHash } });
+    await bumpSessionVersion(tx, admin.id);
+    await logAdminAction(tx, {
+      adminId: admin.id,
+      action: "PASSWORD_CHANGED_SELF",
+      targetType: "User",
+      targetId: admin.id,
+    });
+  });
+
+  await createSession(admin.id);
+  revalidatePath("/dashboard/admin/security");
+  return { success: true };
 }
 
 // ---------------------------------------------------------------------------

@@ -9,6 +9,8 @@ import {
   RegenerateCodesForm,
   ResetOtherAdminMfaForm,
   SetAdminRoleForm,
+  ChangeOwnPasswordForm,
+  ResetOtherAdminPasswordForm,
 } from "./ManageForms";
 
 export default async function AdminSecurityPage() {
@@ -32,6 +34,16 @@ export default async function AdminSecurityPage() {
           Two-factor authentication (TOTP) for your admin account. Required before approving
           dual-approval financial requests.
         </p>
+      </div>
+
+      <div className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-900/5">
+        <h2 className="text-sm font-semibold text-slate-900">Change my password</h2>
+        <p className="mt-1 text-xs text-slate-500">
+          Changing your password signs out every other active session for your account.
+        </p>
+        <div className="mt-3">
+          <ChangeOwnPasswordForm />
+        </div>
       </div>
 
       <div className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-900/5">
@@ -67,6 +79,30 @@ export default async function AdminSecurityPage() {
                 userId={other.id}
                 label={`${other.fullName} · ${other.email}`}
                 currentRole={other.adminRole ?? "SUPER_ADMIN"}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {isSuperAdmin && (
+        <div className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-900/5">
+          <h2 className="text-sm font-semibold text-slate-900">
+            Reset another admin&apos;s password
+          </h2>
+          <p className="mt-1 text-xs text-slate-500">
+            Generates a new temporary password for that admin and signs out all of their
+            existing sessions. Share it with them securely — it won&apos;t be shown again.
+          </p>
+          <div className="mt-3 divide-y divide-slate-100">
+            {otherAdmins.length === 0 && (
+              <p className="py-2 text-xs text-slate-400">No other admin accounts yet.</p>
+            )}
+            {otherAdmins.map((other) => (
+              <ResetOtherAdminPasswordForm
+                key={other.id}
+                userId={other.id}
+                label={`${other.fullName} · ${other.email}`}
               />
             ))}
           </div>

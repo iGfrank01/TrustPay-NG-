@@ -7,7 +7,14 @@ import {
   regenerateRecoveryCodesAction,
   resetAdminMfaAction,
 } from "@/app/actions/mfa";
-import { setAdminRoleAction, type UserActionState } from "@/app/actions/admin";
+import {
+  setAdminRoleAction,
+  changeOwnPasswordAction,
+  resetUserPasswordAction,
+  type UserActionState,
+  type ChangeOwnPasswordState,
+  type ResetPasswordState,
+} from "@/app/actions/admin";
 import { SubmitButton } from "@/components/SubmitButton";
 
 const ADMIN_ROLE_OPTIONS: { value: AdminRole; label: string }[] = [
@@ -133,6 +140,87 @@ export function SetAdminRoleForm({
       </SubmitButton>
       {state.success && <span className="w-full text-xs font-medium text-emerald-600">Role updated</span>}
       {state.error && <p className="w-full text-xs text-rose-600">{state.error}</p>}
+    </form>
+  );
+}
+
+export function ChangeOwnPasswordForm() {
+  const initialState: ChangeOwnPasswordState = {};
+  const [state, formAction] = useActionState(changeOwnPasswordAction, initialState);
+
+  if (state.success) {
+    return (
+      <p className="rounded-lg bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800">
+        Password changed. Any other signed-in session for your account has been signed out.
+      </p>
+    );
+  }
+
+  return (
+    <form action={formAction} className="space-y-2">
+      <input
+        name="currentPassword"
+        type="password"
+        placeholder="Current password"
+        autoComplete="current-password"
+        required
+        className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+      />
+      <input
+        name="newPassword"
+        type="password"
+        placeholder="New password (min. 8 characters)"
+        autoComplete="new-password"
+        minLength={8}
+        required
+        className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+      />
+      <SubmitButton
+        pendingText="Changing…"
+        className="bg-slate-700 text-xs text-white hover:bg-slate-800"
+      >
+        Change my password
+      </SubmitButton>
+      {state.error && <p className="text-xs text-rose-600">{state.error}</p>}
+    </form>
+  );
+}
+
+export function ResetOtherAdminPasswordForm({
+  userId,
+  label,
+}: {
+  userId: string;
+  label: string;
+}) {
+  const initialState: ResetPasswordState = {};
+  const [state, formAction] = useActionState(resetUserPasswordAction, initialState);
+
+  if (state.newPassword) {
+    return (
+      <div className="rounded-lg bg-amber-50 p-2.5 ring-1 ring-amber-200">
+        <p className="text-[11px] text-slate-600">{label}</p>
+        <p className="mt-1 text-[11px] font-medium text-amber-800">
+          New temporary password (shown once — copy it now):
+        </p>
+        <p className="mt-1 select-all font-mono text-sm font-bold tracking-wide text-amber-900">
+          {state.newPassword}
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <form action={formAction} className="flex items-center justify-between gap-2 py-1">
+      <input type="hidden" name="userId" value={userId} />
+      <span className="truncate text-xs text-slate-600">{label}</span>
+      <SubmitButton
+        pendingText="Resetting…"
+        className="shrink-0 bg-slate-200 text-xs text-slate-700 hover:bg-slate-300"
+      >
+        Reset password
+      </SubmitButton>
+      {state.error && <p className="text-xs text-rose-600">{state.error}</p>}
     </form>
   );
 }
