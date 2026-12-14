@@ -484,9 +484,13 @@ export async function markDispatchedAction(
     return { error: DISPATCH_PROOF_REQUIRED_ERROR };
   }
 
-  await prisma.$transaction((tx) =>
-    markDispatched(tx, transaction, dispatchProofUrl)
-  );
+  try {
+    await prisma.$transaction((tx) =>
+      markDispatched(tx, transaction, dispatchProofUrl)
+    );
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Could not mark as dispatched" };
+  }
 
   const config = await getPlatformConfig();
   const trackingUrl = await ensureBuyerLink(transaction, await getAppOrigin());
