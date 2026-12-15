@@ -40,6 +40,10 @@ yarn-error.log*
 # local file-upload testing artifacts (uploads live in Supabase Storage now)
 /public/uploads
 
+# local embedded-postgres data dir for scripts/security-audit-tests.js —
+# disposable, regenerated from scratch on every scripts/local-test-db.js run
+/.local-test-db
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts

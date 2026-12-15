@@ -252,19 +252,83 @@ exactly as before — existing low-value-operation behavior is unchanged.
    unauthorized direct DB access), so confirm current MFA status from
    `/dashboard/admin/security` directly, in the browser, rather than
    trusting this document.
-4. Provision a genuinely separate database (blocked in an earlier session
-   by the platform's own tool-permission classifier when attempting to
-   create one; the same constraint still applies) if
-   `scripts/security-audit-tests.js`'s write tests are to ever run again
-   — point `TEST_DATABASE_URL` at it. **This is the single largest open
-   gap in this section**: every financial-integrity regression test that
-   needs a real database has only ever run against CI's disposable
-   per-run Postgres container, never against anything resembling the
-   actual Supabase/Prisma connection pooling (pgbouncer) setup production
-   uses — a real, separate Supabase project (or at minimum a local
-   Dockerized Postgres a developer can run `prisma migrate deploy`
-   against) should be provisioned before relying further on "the tests
-   pass" as evidence of production safety.
+4. ~~Provision a genuinely separate database~~ — **done, 2026-12-15, as a
+   local embedded Postgres, not a second Supabase project.** A second
+   Supabase project was attempted first and is blocked on the free tier:
+   the organization (`wstrbovwzdyngesbhwvb`) already has 2 active free
+   projects (`trustpay-ng` and a separate, paused `Ankara AI Commerce`
+   project, which this work did **not** touch, start, pause, or delete),
+   and creating a third requires upgrading the org to a paid Pro plan —
+   a real recurring cost, so that was not done without asking, and the
+   person running this session chose local Postgres instead. Docker is
+   also not installed on this machine. What was provisioned instead:
+
+   - **`embedded-postgres`** (added as a devDependency) downloads a real
+     Postgres server binary and runs it as a genuinely separate OS
+     process — not Docker, not a connection to anything hosted. Its one
+     Windows-specific postinstall script (`hydrate-symlinks.js`,
+     reviewed before approving — it only recreates symlinks between
+     files already inside the package's own install directory, no
+     network access, no action outside that directory) is allowlisted by
+     name+version in `package.json`'s `allowScripts`, the same pattern
+     already used for `prisma`.
+   - **`scripts/local-test-db.js`** starts/stops it: data lives in
+     `.local-test-db/` (gitignored, wiped and reinitialized every
+     `start` — `persistent: false` — so every test run begins from a
+     known-empty schema), listening only on `127.0.0.1:54329`, with
+     `--encoding=UTF8 --locale=C` forced at `initdb` time (the Windows
+     host's own default codepage, WIN1252, cannot encode the `₦` sign
+     that `PlatformConfig.currencySymbol`'s schema default uses — this
+     surfaced immediately as a `prisma db push` failure the first time
+     this was run, which is exactly the kind of real, if minor,
+     Postgres-version/locale-sensitive behavior a test database is for
+     catching).
+   - Usage: `node scripts/local-test-db.js start` (prints the
+     `TEST_DATABASE_URL` to export and blocks until Ctrl+C), then in
+     another shell: `DATABASE_URL=... DIRECT_URL=... npx prisma db push
+     --skip-generate` once to apply the schema, then
+     `TEST_DATABASE_URL=... node scripts/security-audit-tests.js`.
+   - **Verified working, not just configured**: a full run against this
+     instance on 2026-12-15 passed all 40 assertions (atomic OTP
+     counters, atomic status-transition/release guards, duplicate-webhook
+     idempotency, session revocation, deposit-mode refund math,
+     concurrent wallet-debit guards, refund-outcome mapping, buyer-token
+     expiry, payout tracking-row atomicity, cron bearer-token comparison)
+     — the first time this suite has run against anything other than
+     CI's disposable container since the isolation guard was added. The
+     guard itself (`SAFE_HOSTS`, `scripts/security-audit-tests.js`) was
+     **not modified** to make this pass; `127.0.0.1` was already in its
+     allowlist.
+
+   **What this does NOT prove — do not claim Supabase integration
+   testing is complete on the strength of this:**
+   - This is a direct, unpooled connection. Supabase's actual production
+     path goes through its connection pooler (Supavisor/pgbouncer,
+     transaction-mode pooling per `DATABASE_URL`'s `?pgbouncer=true`) —
+     prepared-statement caching, session-level settings, and connection
+     reuse all behave differently under a pooler than under a direct
+     connection, and none of that is exercised here.
+   - Supabase-specific surface area is entirely absent: Supabase Storage
+     (every file-upload path in `src/lib/upload.ts` is untested by this),
+     the `auth.*`/`storage.*` schemas, and — concretely relevant to this
+     project, which has its own RLS-lockdown migration
+     (`20261214170000_lock_down_rls_and_grants`) — Supabase's `anon`/
+     `authenticated` Postgres roles and the RLS policies written against
+     them don't exist in a vanilla local Postgres and were not tested.
+   - The embedded binary is Postgres 19; both real Supabase projects in
+     this organization are on Postgres 17. A version-specific behavior
+     difference (query planner changes, encoding/locale defaults — as
+     just demonstrated — or anything else) could pass here and still
+     behave differently in production, or vice versa.
+   - Real network conditions (latency, partial failures, actual
+     timeouts) aren't present on a loopback connection — this does not
+     validate the "payment timeouts / transfer timeouts" scenarios
+     against anything resembling production's real network path, only
+     the application-level logic that handles a timeout once one occurs.
+
+   Treat a green run against this local database as confirmation the
+   *application-level* atomicity/idempotency logic is sound — not as
+   evidence the Supabase-hosted production setup behaves identically.
 
 **A standing rule from a prior session, restated here since this file is
 the durable record of it:** never write an AES-encrypted-with-`AUTH_SECRET`
