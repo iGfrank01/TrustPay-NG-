@@ -101,17 +101,20 @@ withdrawal or refund actually gets caught.
 
 ## Admin MFA, role separation & dual-approval for high-risk actions
 
-**Schema migration not yet applied.** The Prisma migration
-`prisma/migrations/20261214200000_admin_mfer_roles_dual_approval/` exists
-on disk and was validated (`prisma validate`, `prisma migrate diff`
-against the live schema showed only additive, nullable/defaulted columns
-and two new tables — nothing destructive) but was deliberately **not**
-applied to the shared dev/production Supabase project in the session that
-wrote it, per that session's explicit instructions. Apply it (`prisma
-migrate deploy`, or the Supabase migration tool) and deploy the app code
-in the same release — the code already handles a pre-migration admin row
-safely (see "backward compatibility" below), but the reverse (new code,
-old schema) will error on the new columns.
+**Status as of 2026-12-15: migration applied, code merged to `main` and
+deployed.** `npx prisma migrate status` against the live (only) Supabase
+project reports "Database schema is up to date" — all 25 migrations,
+including `20261214200000_admin_mfa_roles_dual_approval` and the later
+`20261214210000_session_versioning_token_expiry_encrypted_pii`, are
+applied. The code (commit `3b51f8d` and everything after it) is on
+`main`, and `origin/main` matches local `main` exactly (verified via
+`git rev-parse`) — this was previously tracked on the `security-audit-stage2`
+branch only; that branch is now fully merged (`git merge-base
+--is-ancestor security-audit-stage2 main` confirms it), so treat the
+branch as historical, not a pending change. `/api/version` on the live
+site has been confirmed to report the deployed commit matching `main` at
+each step since. The paragraph below describing the pre-deploy state is
+kept for history; do not re-apply the migration.
 
 ### TOTP MFA (`src/lib/mfa.ts`, `src/app/actions/mfa.ts`)
 
@@ -224,21 +227,103 @@ exactly as before — existing low-value-operation behavior is unchanged.
 
 ### Setup still required before relying on this in production
 
-1. Apply the migration (above).
+1. ~~Apply the migration~~ — done (see status note above).
 2. Decide and assign real `adminRole` values for every existing admin —
-   today they are all implicitly `SUPER_ADMIN` via the null-fallback.
+   today there is exactly one admin account
+   (`admin@trustpay.ng`), which a prior session's script explicitly set
+   to `adminRole = "SUPER_ADMIN"` (logged in `AdminAuditLog` as
+   `ADMIN_ROLE_SET`). Since there is only one admin, role separation
+   currently protects nothing in practice — it has no effect until a
+   second admin account exists with a narrower role. Treat "assign real
+   roles" as still open the moment a second admin is created, not closed.
 3. Have every admin who can approve financial actions enroll in MFA from
-   `/dashboard/admin/security` — an admin who hasn't enrolled can still
-   log in, but `assertAdminCan`'s role check doesn't require MFA for
-   non-approval actions, and `approveFinancialApprovalAction` will refuse
-   anyone without `mfaEnabled = true`. Consider whether to also require
-   it for `FORCE_RELEASE`/`FORCE_REFUND` below the dual-approval
-   threshold — not currently enforced, to avoid locking out an
-   unenrolled `SUPER_ADMIN` on day one.
-4. Provision a genuinely separate database (blocked in this session by
-   the platform's own tool-permission classifier when attempting to
-   create one) if `scripts/security-audit-tests.js`'s write tests are to
-   ever run again — point `TEST_DATABASE_URL` at it.
+   `/dashboard/admin/security`. A prior session enrolled the sole admin
+   once already using a locally-run script whose `AUTH_SECRET` did not
+   match the deployed one, making every TOTP code unverifiable in
+   production (recovery codes, hashed separately, still worked) — that
+   state was reset (`mfaEnabled=false`, secret cleared, recovery codes
+   deleted) and the admin was told to re-enroll entirely through the live
+   app's own UI, which is the only safe way to do this (see the "never
+   write an AES-encrypted-with-`AUTH_SECRET` value into production from a
+   local script" rule below). **Whether that re-enrollment was completed
+   has not been reconfirmed by this stage's safety check** — a direct
+   read-only query to check `mfaEnabled` for the admin row was blocked by
+   this session's own tool-permission classifier (categorized as
+   unauthorized direct DB access), so confirm current MFA status from
+   `/dashboard/admin/security` directly, in the browser, rather than
+   trusting this document.
+4. Provision a genuinely separate database (blocked in an earlier session
+   by the platform's own tool-permission classifier when attempting to
+   create one; the same constraint still applies) if
+   `scripts/security-audit-tests.js`'s write tests are to ever run again
+   — point `TEST_DATABASE_URL` at it. **This is the single largest open
+   gap in this section**: every financial-integrity regression test that
+   needs a real database has only ever run against CI's disposable
+   per-run Postgres container, never against anything resembling the
+   actual Supabase/Prisma connection pooling (pgbouncer) setup production
+   uses — a real, separate Supabase project (or at minimum a local
+   Dockerized Postgres a developer can run `prisma migrate deploy`
+   against) should be provisioned before relying further on "the tests
+   pass" as evidence of production safety.
+
+**A standing rule from a prior session, restated here since this file is
+the durable record of it:** never write an AES-encrypted-with-`AUTH_SECRET`
+value (MFA secrets, buyer tokens, delivery OTPs, NIN/BVN, Meta tokens) into
+the production database from a local ad-hoc script. Only the deployed
+app's own server actions are guaranteed to use the `AUTH_SECRET` Vercel
+actually has configured; a local `.env`'s copy is not guaranteed to match,
+and a mismatch causes a silent, 100%-reproducible decryption failure with
+no indication of why until a real user hits it.
+
+### Two gaps found and fixed by a 2026-12-15 code audit (not yet deployed)
+
+A systematic pass through every exported function in `src/app/actions/admin.ts`
+— checking each one for `assertAdminCan`, `logAdminAction`, and (where it
+moves money) the dual-approval threshold — found two real gaps, both now
+fixed locally (commit not yet pushed as of this writing):
+
+1. **`markRefundPaidAction` had no permission check and no dual-approval
+   gate at all.** Unlike its sibling `markPayoutPaidAction` (which requires
+   `MANUAL_PAYOUT_APPROVAL` and queues large amounts for a second admin),
+   confirming a buyer refund as manually paid was reachable by *any*
+   signed-in admin — including `SUPPORT_ADMIN`/`COMPLIANCE_ADMIN`, who the
+   role matrix explicitly says should never independently move money — for
+   an arbitrary amount, with no second approver required regardless of
+   size. Fixed by adding the same `MANUAL_PAYOUT_APPROVAL` check and
+   routing amounts at/above `dualApprovalThresholdKobo` through the
+   existing `FinancialApproval` queue, disambiguated from the payout case
+   by `targetType` (`"EscrowTransaction"` vs `"PayoutRequest"`) rather than
+   a new Prisma enum value — so this needed no schema migration.
+2. **`adminSetupAction` (`/admin/setup`) gave every brand-new admin
+   account `adminRole = null`**, which `effectiveAdminRole()` resolves to
+   `SUPER_ADMIN` by design — a deliberate fallback for admins that
+   *pre-date* role separation, but wrong for an admin created *after* it
+   shipped. In practice: anyone who obtained the `ADMIN_SETUP_KEY` secret
+   (an env var, not a per-admin credential) could self-register a brand
+   new, fully-unrestricted `SUPER_ADMIN` account at any time, indefinitely
+   — role separation protected nothing against this path. Fixed: the
+   *first* admin ever created (bootstrap — nobody exists yet to grant a
+   role) is still explicitly `SUPER_ADMIN`, logged as such; any admin
+   self-registered while at least one admin already exists now defaults to
+   the least-privileged `SUPPORT_ADMIN` instead, logged to
+   `AdminAuditLog` as `ADMIN_SELF_REGISTERED` either way, so an existing
+   `SUPER_ADMIN` must explicitly elevate them afterward via the
+   `setAdminRoleAction` UI — role assignment for every admin past the
+   first is now explicit and auditable, not implicit and unrestricted.
+
+**What this audit did *not* find a gap in**, worth stating since a
+superficial grep flagged these as suspicious before a closer read ruled
+them out: `cancelFinancialApprovalAction` has no `assertAdminCan` because
+it's an ownership check, not a role check — `cancelFinancialApproval`'s
+`updateMany` already requires `initiatorId` to match, which is correct
+(whoever had permission to initiate can cancel their own still-pending
+request); `changeOwnPasswordAction` has no role check because it only ever
+acts on the caller's own account; `performForceRefund`/
+`performWalletAdjustment`/`performMarkPayoutPaid` all do call
+`logAdminAction` and `markPayoutPaidAction`/`forceRefundAction`/
+`adjustWalletAction` all do call `assertAdminCan` — they just do so inside
+a helper function defined earlier in the same file, which a naive
+per-exported-function grep attributes to the wrong chunk.
 
 ## Production environment-variable checklist
 

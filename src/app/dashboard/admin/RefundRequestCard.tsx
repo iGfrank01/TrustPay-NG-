@@ -98,11 +98,21 @@ export function RefundRequestCard({
       </div>
 
       {state.error && <p className="mt-2 text-sm text-rose-600">{state.error}</p>}
+      {state.pendingApproval && (
+        <p className="mt-2 text-sm text-amber-600">
+          This amount needs a second admin&apos;s approval — queued under
+          Pending Financial Approvals.
+        </p>
+      )}
 
       <form action={action} className="mt-3">
         <input type="hidden" name="reference" value={reference} />
-        <SubmitButton pendingText="Marking…" variant="secondary">
-          Mark Refund Paid
+        <SubmitButton
+          pendingText="Marking…"
+          variant="secondary"
+          disabled={state.pendingApproval}
+        >
+          {state.pendingApproval ? "Awaiting approval" : "Mark Refund Paid"}
         </SubmitButton>
       </form>
     </div>

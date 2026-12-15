@@ -551,15 +551,44 @@ export async function adminSetupAction(
       return { error: "That phone number is already registered to another account" };
     }
     const passwordHash = await hashPassword(password);
-    user = await prisma.user.create({
-      data: {
-        email,
-        passwordHash,
-        phone: normalizedPhone,
-        fullName,
-        role: "ADMIN",
-        emailVerifiedAt: new Date(), // admin setup is already gated by ADMIN_SETUP_KEY
-      },
+
+    // Audit-found gap (this review): a brand-new admin created here
+    // previously got adminRole = null, which effectiveAdminRole() resolves
+    // to SUPER_ADMIN — fine as a migration-safety fallback for admins that
+    // pre-date role separation, wrong for every admin created after it. The
+    // very first admin ever (nobody exists yet to grant a narrower role) is
+    // explicitly SUPER_ADMIN, recorded as such rather than left null.
+    // Anyone self-registering with the same setup key while an admin
+    // already exists gets the least-privileged role instead, so a leaked
+    // ADMIN_SETUP_KEY secret can't mint an unrestricted account — an
+    // existing SUPER_ADMIN must explicitly elevate them afterward.
+    const existingAdminCount = await prisma.user.count({ where: { role: "ADMIN" } });
+    const adminRole = existingAdminCount === 0 ? "SUPER_ADMIN" : "SUPPORT_ADMIN";
+
+    user = await prisma.$transaction(async (tx) => {
+      const created = await tx.user.create({
+        data: {
+          email,
+          passwordHash,
+          phone: normalizedPhone,
+          fullName,
+          role: "ADMIN",
+          adminRole,
+          emailVerifiedAt: new Date(), // admin setup is already gated by ADMIN_SETUP_KEY
+        },
+      });
+      await logAdminAction(tx, {
+        adminId: created.id,
+        action: "ADMIN_SELF_REGISTERED",
+        targetType: "User",
+        targetId: created.id,
+        newValue: { adminRole },
+        notes:
+          existingAdminCount === 0
+            ? "First admin account — bootstrap SUPER_ADMIN"
+            : "Self-registered via ADMIN_SETUP_KEY while other admins already exist — defaulted to least-privileged role, not SUPER_ADMIN",
+      });
+      return created;
     });
   }
 

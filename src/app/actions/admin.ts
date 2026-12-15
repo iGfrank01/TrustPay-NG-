@@ -262,16 +262,53 @@ export async function markPayoutPaidAction(
 export interface MarkRefundPaidState {
   error?: string;
   success?: boolean;
+  pendingApproval?: boolean;
+}
+
+/** The actual effect of confirming a refund paid — see performMarkPayoutPaid,
+ *  which this mirrors exactly, just against EscrowTransaction.refundStatus
+ *  instead of PayoutRequest.status. actingAdminId can differ from whoever
+ *  initiated this (a dual-approval approver), same as every other perform*
+ *  helper in this file. */
+async function performMarkRefundPaid(actingAdminId: string, reference: string): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    const transaction = await tx.escrowTransaction.findUniqueOrThrow({ where: { reference } });
+    await tx.escrowTransaction.update({
+      where: { reference },
+      data: { refundStatus: "PAID", refundPaidAt: new Date() },
+    });
+    await logAdminAction(tx, {
+      adminId: actingAdminId,
+      action: "MARK_REFUND_PAID",
+      targetType: "EscrowTransaction",
+      targetId: transaction.id,
+      previousValue: { refundStatus: transaction.refundStatus },
+      newValue: { refundStatus: "PAID" },
+    });
+  });
 }
 
 /** Admin confirms a queued PENDING_MANUAL buyer refund was paid out-of-band
- *  to the buyer's verified checkout bank details. */
+ *  to the buyer's verified checkout bank details.
+ *
+ *  Audit-found gap (this review): this action previously had no
+ *  assertAdminCan check and no dual-approval gate at all — any signed-in
+ *  admin, including SUPPORT_ADMIN/COMPLIANCE_ADMIN, could mark an arbitrary-
+ *  amount refund as PAID. It now requires the same MANUAL_PAYOUT_APPROVAL
+ *  permission as its payout sibling, and queues large amounts through the
+ *  identical dual-approval path — reusing that action type (no schema
+ *  change needed) and disambiguating by targetType in executeApprovedAction. */
 export async function markRefundPaidAction(
   _prevState: MarkRefundPaidState,
   formData: FormData
 ): Promise<MarkRefundPaidState> {
   const admin = await getCurrentAdmin();
   if (!admin) return { error: "Please sign in as an admin" };
+  try {
+    assertAdminCan(admin, "MANUAL_PAYOUT_APPROVAL");
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Forbidden" };
+  }
 
   const reference = formData.get("reference");
   if (typeof reference !== "string" || !reference) {
@@ -293,20 +330,22 @@ export async function markRefundPaidAction(
     return { error: "This order has no pending manual refund" };
   }
 
-  await prisma.$transaction(async (tx) => {
-    await tx.escrowTransaction.update({
-      where: { reference },
-      data: { refundStatus: "PAID", refundPaidAt: new Date() },
-    });
-    await logAdminAction(tx, {
-      adminId: admin.id,
-      action: "MARK_REFUND_PAID",
+  const amount = Number(transaction.refundAmount ?? transaction.totalPaid);
+  if (await amountRequiresDualApproval(amount)) {
+    await initiateFinancialApproval(prisma, {
+      actionType: "MANUAL_PAYOUT_APPROVAL",
       targetType: "EscrowTransaction",
       targetId: transaction.id,
-      previousValue: { refundStatus: transaction.refundStatus },
-      newValue: { refundStatus: "PAID" },
+      payload: { reference },
+      amount,
+      reason: `Confirm manual refund ${reference} paid`,
+      initiatorId: admin.id,
     });
-  });
+    revalidatePath("/dashboard/admin", "layout");
+    return { pendingApproval: true };
+  }
+
+  await performMarkRefundPaid(admin.id, reference);
 
   revalidatePath("/dashboard/admin", "layout");
   return { success: true };
@@ -1441,7 +1480,7 @@ export async function setSellerKycTierAction(
  *  threshold) code path calls, so approved and immediate execution can
  *  never diverge in behavior. */
 async function executeApprovedAction(
-  approval: { actionType: string; targetId: string; payload: unknown; reason: string },
+  approval: { actionType: string; targetType: string; targetId: string; payload: unknown; reason: string },
   actingAdminId: string
 ): Promise<void> {
   const payload = approval.payload as Record<string, unknown>;
@@ -1475,7 +1514,14 @@ async function executeApprovedAction(
       return;
     }
     case "MANUAL_PAYOUT_APPROVAL": {
-      await performMarkPayoutPaid(actingAdminId, String(payload.id ?? approval.targetId));
+      // Reused for two distinct effects, disambiguated by targetType, so
+      // confirming a manual refund paid doesn't need its own schema-level
+      // ApprovalActionType enum value (see markRefundPaidAction).
+      if (approval.targetType === "EscrowTransaction") {
+        await performMarkRefundPaid(actingAdminId, String(payload.reference));
+      } else {
+        await performMarkPayoutPaid(actingAdminId, String(payload.id ?? approval.targetId));
+      }
       return;
     }
     default:
