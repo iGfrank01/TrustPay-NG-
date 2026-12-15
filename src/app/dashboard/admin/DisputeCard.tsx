@@ -106,6 +106,17 @@ export function DisputeCard({
     );
   }
 
+  const queuedForApproval =
+    sellerState.pendingApproval || releaseState.pendingApproval || buyerState.pendingApproval;
+  if (queuedForApproval) {
+    return (
+      <div className="rounded-xl bg-amber-50 p-4 text-sm font-medium text-amber-700 ring-1 ring-amber-600/20">
+        {title} ({reference}) — above the dual-approval threshold. Queued for a second admin to
+        approve in Pending Approvals.
+      </div>
+    );
+  }
+
   return (
     <div className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-900/5">
       <div className="flex items-start justify-between">

@@ -617,6 +617,104 @@ await section("B2. Partial refund (PoD protection: resolveDisputeForSeller pays 
   check("ledger entry amount matches the delivery fee exactly (not itemAmount or totalPaid)", Number(ledger.amount) === Number(txn.deliveryFee), "REAL DB");
 });
 
+await section(
+  "B2b. Dispute-resolution dual-approval gate (gap found and fixed this stage: resolveDisputeForSellerAction/resolveDisputeReleaseToSellerAction/resolveDisputeForBuyerAction previously had role checks but NO dual-approval gate at all)",
+  async () => {
+    // --- below threshold: a role-permitted admin resolves it immediately,
+    //     same as before this fix (no behavior change under the threshold) ---
+    const admin = await createAdmin({ role: "FINANCE_ADMIN" });
+    const seller = await createSeller();
+    const smallTxn = await createTransaction(seller, {
+      status: "DISPUTED",
+      totalPaid: "11200.00",
+      itemAmount: "10000.00",
+      deliveryFee: "1000.00",
+      escrowFee: "200.00",
+    });
+    await prisma.dispute.create({
+      data: { transactionId: smallTxn.id, reason: "Buyer unavailable", description: "test", evidenceUrls: [] },
+    });
+    const smallResult = await loginAndCall(admin, () =>
+      adminActions.resolveDisputeForSellerAction(
+        {},
+        formData({ reference: smallTxn.reference, adminNotes: "below threshold — executes immediately" })
+      )
+    );
+    check("below threshold: resolveDisputeForSellerAction executes immediately (success, not queued)", smallResult.success === true, "REAL DB");
+    const smallAfter = await prisma.escrowTransaction.findUniqueOrThrow({ where: { id: smallTxn.id } });
+    check("…order reached COMPLETED without any approval step", smallAfter.status === "COMPLETED", "REAL DB");
+
+    // --- above threshold: the same admin now gets queued, not executed ---
+    const initiator = await createAdmin({ role: "FINANCE_ADMIN", mfa: true });
+    const approver = await createAdmin({ role: "SUPER_ADMIN", mfa: true });
+    const seller2 = await createSeller();
+    const bigTxn = await createTransaction(seller2, {
+      status: "DISPUTED",
+      totalPaid: "600000.00",
+      itemAmount: "550000.00",
+      deliveryFee: "50000.00",
+      escrowFee: "2000.00",
+    });
+    await prisma.dispute.create({
+      data: { transactionId: bigTxn.id, reason: "Buyer unavailable", description: "test", evidenceUrls: [] },
+    });
+
+    const queuedResult = await loginAndCall(initiator, () =>
+      adminActions.resolveDisputeForSellerAction(
+        {},
+        formData({ reference: bigTxn.reference, adminNotes: "above threshold — must queue" })
+      )
+    );
+    check(
+      "above threshold: resolveDisputeForSellerAction is queued, NOT executed immediately (this is the fix — previously it executed unconditionally)",
+      queuedResult.pendingApproval === true,
+      "REAL DB"
+    );
+    const notYetResolved = await prisma.escrowTransaction.findUniqueOrThrow({ where: { id: bigTxn.id } });
+    check("…order is still DISPUTED, untouched until a second admin approves", notYetResolved.status === "DISPUTED", "REAL DB");
+
+    const approval = await prisma.financialApproval.findFirstOrThrow({
+      where: { targetId: bigTxn.id, actionType: "RESOLVE_DISPUTE_POD_PROTECTION", status: "PENDING" },
+    });
+
+    // self-approval must be rejected, exactly like every other dual-approval
+    // action — proves this new gate reuses the real shared enforcement path
+    // (claimApprovalForExecution) rather than a parallel, possibly weaker one.
+    const selfCode = totpCodeFor(initiator._totpSecret, initiator.email);
+    const selfApprove = await loginAndCall(initiator, () =>
+      adminActions.approveFinancialApprovalAction({}, formData({ approvalId: approval.id, totpCode: selfCode }))
+    );
+    check("…the initiator cannot approve their own queued dispute resolution", !!selfApprove.error, "REAL DB");
+
+    const approveCode = totpCodeFor(approver._totpSecret, approver.email);
+    const approveResult = await loginAndCall(approver, () =>
+      adminActions.approveFinancialApprovalAction({}, formData({ approvalId: approval.id, totpCode: approveCode }))
+    );
+    check("a different admin approving it executes the resolution exactly once", approveResult.success === true, "REAL DB");
+
+    const finalTxn = await prisma.escrowTransaction.findUniqueOrThrow({ where: { id: bigTxn.id } });
+    check("…order now COMPLETED after approval", finalTxn.status === "COMPLETED", "REAL DB");
+    const sellerAfter = await prisma.user.findUniqueOrThrow({ where: { id: seller2.id } });
+    check(
+      `…seller paid only the delivery fee on execution (₦${sellerAfter.walletBalance}, expected ₦${bigTxn.deliveryFee})`,
+      Number(sellerAfter.walletBalance) === Number(bigTxn.deliveryFee),
+      "REAL DB"
+    );
+
+    // replaying execution on the already-EXECUTED approval must not pay twice
+    const replay = await loginAndCall(approver, () =>
+      adminActions.approveFinancialApprovalAction({}, formData({ approvalId: approval.id, totpCode: approveCode }))
+    );
+    check("…replaying the same approval after execution is rejected, not re-run", !!replay.error, "REAL DB");
+    const sellerAfterReplay = await prisma.user.findUniqueOrThrow({ where: { id: seller2.id } });
+    check(
+      "…seller's wallet is unchanged by the rejected replay (no double payout)",
+      Number(sellerAfterReplay.walletBalance) === Number(bigTxn.deliveryFee),
+      "REAL DB"
+    );
+  }
+);
+
 await section("B3. Wallet debit/credit consistency under CONCURRENT debits exceeding balance", async () => {
   const admin = await createAdmin({ role: "SUPER_ADMIN" });
   const seller = await createSeller("10000.00");

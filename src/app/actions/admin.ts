@@ -40,6 +40,10 @@ import { verifyTotpCode, decryptMfaSecret, checkMfaRateLimit } from "@/lib/mfa";
 export interface ResolveDisputeState {
   error?: string;
   success?: boolean;
+  /** Set instead of success/error when the order's value crossed the
+   *  dual-approval threshold: nothing executed yet, a second admin must
+   *  approve it from the Pending Approvals panel. */
+  pendingApproval?: boolean;
 }
 
 const notesSchema = z.object({
@@ -55,6 +59,63 @@ const notesSchema = z.object({
  * will fail, but the escrow's own ledger is the source of truth either way,
  * so that failure shouldn't block the resolution.
  */
+/** The actual effect of PoD-protection dispute resolution — see
+ *  performForceRelease's doc comment for why actingAdminId can differ from
+ *  whoever initiated this (a dual-approval approver). */
+async function performResolveDisputeForSeller(
+  actingAdminId: string,
+  transaction: EscrowTransaction,
+  adminNotes: string
+): Promise<void> {
+  // PoD protection only refunds the item price — the seller keeps the
+  // delivery fee for the completed logistics leg. In DEPOSIT mode the buyer
+  // never paid the full itemAmount into escrow in the first place (only
+  // depositPercent% of it did), so the refund — and the manual-refund
+  // fallback amount — must use the same escrowed-amount snapshot flows.ts
+  // uses for payouts, not the raw item price, or this would try to refund
+  // more than Paystack ever actually collected on this transaction.
+  const refundableAmount = escrowedItemAmount(transaction);
+
+  // Status change and refundStatus=REFUND_PENDING commit together, before
+  // Paystack is ever called, so a crash right after this point still leaves
+  // a REFUND_PENDING trace instead of no record at all.
+  await prisma.$transaction(async (tx) => {
+    await resolveDisputeForSeller(tx, transaction, adminNotes);
+    await markRefundPending(tx, transaction.id, refundableAmount);
+    await logAdminAction(tx, {
+      adminId: actingAdminId,
+      action: "RESOLVE_DISPUTE_POD_PROTECTION",
+      targetType: "EscrowTransaction",
+      targetId: transaction.id,
+      previousValue: { status: transaction.status },
+      newValue: { status: "COMPLETED" },
+      notes: adminNotes,
+    });
+  });
+
+  const refundRef = refundReferenceFor(transaction);
+  try {
+    const result = await refundTransaction(
+      transaction.paystackReference ?? transaction.reference,
+      refundRef,
+      nairaToKobo(refundableAmount)
+    );
+    await prisma.$transaction((tx) =>
+      markRefundOutcome(tx, transaction.id, refundableAmount, result.status)
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Paystack refund call failed";
+    console.error("[performResolveDisputeForSeller] Paystack refund failed", message);
+    if (isDuplicateRefundReference(message)) {
+      await resolveUnclearRefund(transaction.id, refundRef, refundableAmount, message);
+    } else {
+      await prisma.$transaction((tx) =>
+        queueManualRefund(tx, transaction.id, refundableAmount, message)
+      );
+    }
+  }
+}
+
 export async function resolveDisputeForSellerAction(
   _prevState: ResolveDisputeState,
   formData: FormData
@@ -81,58 +142,30 @@ export async function resolveDisputeForSellerAction(
   });
   if (!transaction) return { error: "Order not found" };
 
-  // PoD protection only refunds the item price — the seller keeps the
-  // delivery fee for the completed logistics leg. In DEPOSIT mode the buyer
-  // never paid the full itemAmount into escrow in the first place (only
-  // depositPercent% of it did), so the refund — and the manual-refund
-  // fallback amount — must use the same escrowed-amount snapshot flows.ts
-  // uses for payouts, not the raw item price, or this would try to refund
-  // more than Paystack ever actually collected on this transaction.
-  const refundableAmount = escrowedItemAmount(transaction);
-
-  // Status change and refundStatus=REFUND_PENDING commit together, before
-  // Paystack is ever called, so a crash right after this point still leaves
-  // a REFUND_PENDING trace instead of no record at all.
-  try {
-    await prisma.$transaction(async (tx) => {
-      await resolveDisputeForSeller(tx, transaction, adminNotes);
-      await markRefundPending(tx, transaction.id, refundableAmount);
-      await logAdminAction(tx, {
-        adminId: admin.id,
-        action: "RESOLVE_DISPUTE_POD_PROTECTION",
-        targetType: "EscrowTransaction",
-        targetId: transaction.id,
-        previousValue: { status: transaction.status },
-        newValue: { status: "COMPLETED" },
-        notes: adminNotes,
-      });
+  // Gated on the order's full value, same convention as forceReleaseAction/
+  // forceRefundAction — not just the refundable slice — since that's the
+  // amount actually at stake in this decision.
+  const amount = Number(transaction.totalPaid);
+  if (await amountRequiresDualApproval(amount)) {
+    await initiateFinancialApproval(prisma, {
+      actionType: "RESOLVE_DISPUTE_POD_PROTECTION",
+      targetType: "EscrowTransaction",
+      targetId: transaction.id,
+      payload: { reference, adminNotes },
+      amount,
+      reason: adminNotes,
+      initiatorId: admin.id,
     });
+    revalidatePath("/dashboard/admin", "layout");
+    return { pendingApproval: true };
+  }
+
+  try {
+    await performResolveDisputeForSeller(admin.id, transaction, adminNotes);
   } catch (err) {
     return {
       error: err instanceof Error ? err.message : "Could not resolve dispute",
     };
-  }
-
-  const refundRef = refundReferenceFor(transaction);
-  try {
-    const result = await refundTransaction(
-      transaction.paystackReference ?? transaction.reference,
-      refundRef,
-      nairaToKobo(refundableAmount)
-    );
-    await prisma.$transaction((tx) =>
-      markRefundOutcome(tx, transaction.id, refundableAmount, result.status)
-    );
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Paystack refund call failed";
-    console.error("[resolveDisputeForSellerAction] Paystack refund failed", message);
-    if (isDuplicateRefundReference(message)) {
-      await resolveUnclearRefund(transaction.id, refundRef, refundableAmount, message);
-    } else {
-      await prisma.$transaction((tx) =>
-        queueManualRefund(tx, transaction.id, refundableAmount, message)
-      );
-    }
   }
 
   revalidatePath("/dashboard/admin", "layout");
@@ -144,6 +177,27 @@ export async function resolveDisputeForSellerAction(
  * seller gets the same full payout a normal buyer confirmation would have
  * given. No Paystack refund: the buyer isn't owed anything back.
  */
+/** The actual effect of release-to-seller dispute resolution — see
+ *  performForceRelease's doc comment for the actingAdminId split. */
+async function performResolveDisputeReleaseToSeller(
+  actingAdminId: string,
+  transaction: EscrowTransaction,
+  adminNotes: string
+): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    await resolveDisputeReleaseToSeller(tx, transaction, adminNotes);
+    await logAdminAction(tx, {
+      adminId: actingAdminId,
+      action: "RESOLVE_DISPUTE_RELEASE_TO_SELLER",
+      targetType: "EscrowTransaction",
+      targetId: transaction.id,
+      previousValue: { status: transaction.status },
+      newValue: { status: "COMPLETED" },
+      notes: adminNotes,
+    });
+  });
+}
+
 export async function resolveDisputeReleaseToSellerAction(
   _prevState: ResolveDisputeState,
   formData: FormData
@@ -170,19 +224,23 @@ export async function resolveDisputeReleaseToSellerAction(
   });
   if (!transaction) return { error: "Order not found" };
 
-  try {
-    await prisma.$transaction(async (tx) => {
-      await resolveDisputeReleaseToSeller(tx, transaction, adminNotes);
-      await logAdminAction(tx, {
-        adminId: admin.id,
-        action: "RESOLVE_DISPUTE_RELEASE_TO_SELLER",
-        targetType: "EscrowTransaction",
-        targetId: transaction.id,
-        previousValue: { status: transaction.status },
-        newValue: { status: "COMPLETED" },
-        notes: adminNotes,
-      });
+  const amount = Number(transaction.totalPaid);
+  if (await amountRequiresDualApproval(amount)) {
+    await initiateFinancialApproval(prisma, {
+      actionType: "RESOLVE_DISPUTE_RELEASE_TO_SELLER",
+      targetType: "EscrowTransaction",
+      targetId: transaction.id,
+      payload: { reference, adminNotes },
+      amount,
+      reason: adminNotes,
+      initiatorId: admin.id,
     });
+    revalidatePath("/dashboard/admin", "layout");
+    return { pendingApproval: true };
+  }
+
+  try {
+    await performResolveDisputeReleaseToSeller(admin.id, transaction, adminNotes);
   } catch (err) {
     return {
       error: err instanceof Error ? err.message : "Could not resolve dispute",
@@ -351,7 +409,50 @@ export async function markRefundPaidAction(
   return { success: true };
 }
 
-/** Item was wrong or damaged -> buyer gets a full refund, seller gets nothing. */
+/** The actual effect of refund-to-buyer dispute resolution (item was wrong
+ *  or damaged -> buyer gets a full refund, seller gets nothing) — see
+ *  performForceRelease's doc comment for the actingAdminId split. */
+async function performResolveDisputeForBuyer(
+  actingAdminId: string,
+  transaction: EscrowTransaction,
+  adminNotes: string
+): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    await resolveDisputeForBuyer(tx, transaction, adminNotes);
+    await markRefundPending(tx, transaction.id, transaction.totalPaid);
+    await logAdminAction(tx, {
+      adminId: actingAdminId,
+      action: "RESOLVE_DISPUTE_REFUND_BUYER",
+      targetType: "EscrowTransaction",
+      targetId: transaction.id,
+      previousValue: { status: transaction.status },
+      newValue: { status: "REFUNDED" },
+      notes: adminNotes,
+    });
+  });
+
+  const refundRef = refundReferenceFor(transaction);
+  try {
+    const result = await refundTransaction(
+      transaction.paystackReference ?? transaction.reference,
+      refundRef
+    );
+    await prisma.$transaction((tx) =>
+      markRefundOutcome(tx, transaction.id, transaction.totalPaid, result.status)
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Paystack refund call failed";
+    console.error("[performResolveDisputeForBuyer] Paystack refund failed", message);
+    if (isDuplicateRefundReference(message)) {
+      await resolveUnclearRefund(transaction.id, refundRef, transaction.totalPaid, message);
+    } else {
+      await prisma.$transaction((tx) =>
+        queueManualRefund(tx, transaction.id, transaction.totalPaid, message)
+      );
+    }
+  }
+}
+
 export async function resolveDisputeForBuyerAction(
   _prevState: ResolveDisputeState,
   formData: FormData
@@ -378,45 +479,27 @@ export async function resolveDisputeForBuyerAction(
   });
   if (!transaction) return { error: "Order not found" };
 
-  try {
-    await prisma.$transaction(async (tx) => {
-      await resolveDisputeForBuyer(tx, transaction, adminNotes);
-      await markRefundPending(tx, transaction.id, transaction.totalPaid);
-      await logAdminAction(tx, {
-        adminId: admin.id,
-        action: "RESOLVE_DISPUTE_REFUND_BUYER",
-        targetType: "EscrowTransaction",
-        targetId: transaction.id,
-        previousValue: { status: transaction.status },
-        newValue: { status: "REFUNDED" },
-        notes: adminNotes,
-      });
+  const amount = Number(transaction.totalPaid);
+  if (await amountRequiresDualApproval(amount)) {
+    await initiateFinancialApproval(prisma, {
+      actionType: "RESOLVE_DISPUTE_REFUND_BUYER",
+      targetType: "EscrowTransaction",
+      targetId: transaction.id,
+      payload: { reference, adminNotes },
+      amount,
+      reason: adminNotes,
+      initiatorId: admin.id,
     });
+    revalidatePath("/dashboard/admin", "layout");
+    return { pendingApproval: true };
+  }
+
+  try {
+    await performResolveDisputeForBuyer(admin.id, transaction, adminNotes);
   } catch (err) {
     return {
       error: err instanceof Error ? err.message : "Could not resolve dispute",
     };
-  }
-
-  const refundRef = refundReferenceFor(transaction);
-  try {
-    const result = await refundTransaction(
-      transaction.paystackReference ?? transaction.reference,
-      refundRef
-    );
-    await prisma.$transaction((tx) =>
-      markRefundOutcome(tx, transaction.id, transaction.totalPaid, result.status)
-    );
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Paystack refund call failed";
-    console.error("[resolveDisputeForBuyerAction] Paystack refund failed", message);
-    if (isDuplicateRefundReference(message)) {
-      await resolveUnclearRefund(transaction.id, refundRef, transaction.totalPaid, message);
-    } else {
-      await prisma.$transaction((tx) =>
-        queueManualRefund(tx, transaction.id, transaction.totalPaid, message)
-      );
-    }
   }
 
   revalidatePath("/dashboard/admin", "layout");
@@ -1522,6 +1605,30 @@ async function executeApprovedAction(
       } else {
         await performMarkPayoutPaid(actingAdminId, String(payload.id ?? approval.targetId));
       }
+      return;
+    }
+    case "RESOLVE_DISPUTE_POD_PROTECTION": {
+      const transaction = await prisma.escrowTransaction.findUnique({
+        where: { id: approval.targetId },
+      });
+      if (!transaction) throw new Error("Order no longer exists");
+      await performResolveDisputeForSeller(actingAdminId, transaction, String(payload.adminNotes ?? approval.reason));
+      return;
+    }
+    case "RESOLVE_DISPUTE_RELEASE_TO_SELLER": {
+      const transaction = await prisma.escrowTransaction.findUnique({
+        where: { id: approval.targetId },
+      });
+      if (!transaction) throw new Error("Order no longer exists");
+      await performResolveDisputeReleaseToSeller(actingAdminId, transaction, String(payload.adminNotes ?? approval.reason));
+      return;
+    }
+    case "RESOLVE_DISPUTE_REFUND_BUYER": {
+      const transaction = await prisma.escrowTransaction.findUnique({
+        where: { id: approval.targetId },
+      });
+      if (!transaction) throw new Error("Order no longer exists");
+      await performResolveDisputeForBuyer(actingAdminId, transaction, String(payload.adminNotes ?? approval.reason));
       return;
     }
     default:

@@ -524,6 +524,70 @@ apply equally to every `[REAL DB]`-tagged check in this stage: none of it
 has been run against Supabase's actual pooled connection, Storage, or
 RLS-policy surface.
 
+### Stage-3 (2026-12-15): dispute-resolution dual-approval gap closed
+
+An independent verification pass over the stage-2 commits (re-diffing
+them directly rather than trusting their own commit messages) found one
+real, live gap: `resolveDisputeForSellerAction` (PoD protection),
+`resolveDisputeReleaseToSellerAction`, and `resolveDisputeForBuyerAction`
+in `src/app/actions/admin.ts` each had a role check
+(`assertAdminCan(admin, "RESOLVE_DISPUTE")`) but **no dual-approval gate
+at all** — unlike every other money-moving admin override in the
+codebase (`forceReleaseAction`, `forceRefundAction`, `adjustWalletAction`,
+`markRefundPaidAction`). A single admin with `RESOLVE_DISPUTE` permission
+(`SUPER_ADMIN`, `FINANCE_ADMIN`, or `COMPLIANCE_ADMIN`) could unilaterally
+release or refund an arbitrarily large disputed order with no second
+approver, regardless of amount.
+
+**Fixed** by extracting each action's effect into a `perform*` helper
+(`performResolveDisputeForSeller`, `performResolveDisputeReleaseToSeller`,
+`performResolveDisputeForBuyer` — mirroring `performForceRelease`'s
+existing `actingAdminId` split so the same helper runs whether it's
+called immediately or later by a second admin's approval) and adding the
+identical `amountRequiresDualApproval(Number(transaction.totalPaid))`
+gate used by `forceReleaseAction`/`forceRefundAction`. Three new
+`ApprovalActionType` enum values were added
+(`RESOLVE_DISPUTE_POD_PROTECTION`, `RESOLVE_DISPUTE_RELEASE_TO_SELLER`,
+`RESOLVE_DISPUTE_REFUND_BUYER` — matching the existing `logAdminAction`
+action strings) rather than reusing `FORCE_RELEASE`/`FORCE_REFUND`, so the
+audit trail reads identically whether a resolution executed immediately
+or via dual approval, and so `executeApprovedAction`'s switch can never
+route a dispute resolution's approved record through the wrong perform
+helper. This needed a small additive migration
+(`prisma/migrations/20261215120000_dispute_resolution_approval_types`,
+three `ALTER TYPE ... ADD VALUE` statements) — applied to the local
+isolated test database only, via `prisma db push` (this test database was
+originally provisioned by `scripts/local-test-db.js` using `db push`, not
+`migrate deploy`, so it has no `_prisma_migrations` history table to
+baseline against); **not applied to production.**
+
+`scripts/e2e-shipped-code-tests.mjs` gained ten new real-code checks
+(section "B2b") covering the actual public execution path: a
+below-threshold resolution still executes immediately (no behavior
+change under the threshold); an above-threshold resolution is queued,
+not executed, and the order stays `DISPUTED`; the initiator cannot
+approve their own queued resolution (`claimApprovalForExecution`'s
+existing initiator-cannot-approve check, exercised against this new
+action type); a different admin approving it with a real TOTP code
+executes it exactly once, crediting the seller only the delivery fee;
+and replaying the same already-`EXECUTED` approval is rejected with no
+second payout. All three test suites pass after the fix: 40/40
+(`mfa-security-tests.js`), 40/40 (`security-audit-tests.js`), 75/75
+(`e2e-shipped-code-tests.mjs`, up from 65). Verified with
+`npx tsc --noEmit`, `npx eslint src --max-warnings=0`, and `npm run
+build`. Committed locally; not pushed, not deployed, not applied to
+production's database.
+
+**Known narrower sibling, found but not fixed this stage:**
+`setAdminRoleAction`'s "last `SUPER_ADMIN`" protection
+(`src/app/actions/admin.ts`, ~line 696) reads
+`otherSuperAdmins = await prisma.user.count(...)` outside any lock or
+transaction, then performs the actual demotion in a separate
+`$transaction` — the same TOCTOU shape as the bootstrap race fixed in
+stage 2, just on demotion instead of creation. It requires at least two
+existing `SUPER_ADMIN`s to be reachable at all, and was flagged by
+reading, not reproduced under load this stage.
+
 ## Production environment-variable checklist
 
 Names and purpose only — **never paste actual secret values into this
