@@ -562,10 +562,20 @@ export async function adminSetupAction(
     // already exists gets the least-privileged role instead, so a leaked
     // ADMIN_SETUP_KEY secret can't mint an unrestricted account — an
     // existing SUPER_ADMIN must explicitly elevate them afterward.
-    const existingAdminCount = await prisma.user.count({ where: { role: "ADMIN" } });
-    const adminRole = existingAdminCount === 0 ? "SUPER_ADMIN" : "SUPPORT_ADMIN";
-
     user = await prisma.$transaction(async (tx) => {
+      // Second audit-found gap (2026-12-15 continuation): counting admins
+      // OUTSIDE this transaction, with no lock, let two concurrent
+      // first-time bootstrap attempts both read existingAdminCount === 0
+      // before either's INSERT committed — a real race, confirmed by a
+      // concurrency test (5 concurrent brand-new signups produced up to 4
+      // unintended SUPER_ADMINs). A Postgres advisory lock, held for the
+      // life of this transaction, serializes concurrent bootstrap attempts
+      // on this one rare code path without adding any lock to the normal,
+      // one-admin-at-a-time login/action flows.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('admin_bootstrap'))`;
+      const existingAdminCount = await tx.user.count({ where: { role: "ADMIN" } });
+      const adminRole = existingAdminCount === 0 ? "SUPER_ADMIN" : "SUPPORT_ADMIN";
+
       const created = await tx.user.create({
         data: {
           email,

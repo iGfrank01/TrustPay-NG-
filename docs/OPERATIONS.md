@@ -389,6 +389,141 @@ acts on the caller's own account; `performForceRefund`/
 a helper function defined earlier in the same file, which a naive
 per-exported-function grep attributes to the wrong chunk.
 
+### Stage-2 continuation (2026-12-15): real-shipped-code E2E tests, two more fixes
+
+The gaps above were found by **reading** the code. This stage instead
+**ran** it — a new Node ESM loader (`scripts/test-loader.mjs`) plus five
+small Next.js runtime stubs (`server-only`, `next/cache`, `next/headers`,
+`next/navigation`, `next/server` — each documented in its own file header
+as test-only and changing nothing about how the app itself runs) let
+`scripts/e2e-shipped-code-tests.mjs` import and directly call the **actual
+shipped TypeScript** — `src/app/actions/auth.ts`, `admin.ts`,
+`src/lib/dualApproval.ts`, `flows.ts`, `refund.ts`, `mfa.ts`, `paystack.ts`,
+and the real `src/app/api/webhooks/paystack/route.ts` handler — against the
+local isolated test Postgres described above, and (for a few specific,
+clearly-marked checks) against Paystack's real `sk_test_` API. This is a
+meaningfully stronger guarantee than `scripts/mfa-security-tests.js` and
+`scripts/security-audit-tests.js`, both of which are hand-written mirrors
+of the real logic by their own header comments — a bug introduced only in
+the real file, not reproduced in the mirror, would not be caught by either
+of those two suites, but would be caught here.
+
+**Run it:**
+```
+node scripts/local-test-db.js start   # separate shell, leave running
+TEST_DATABASE_URL="postgresql://trustpay_test:trustpay_test_local_only@127.0.0.1:54329/trustpay_test" \
+  node --experimental-strip-types --experimental-loader=./scripts/test-loader.mjs \
+  scripts/e2e-shipped-code-tests.mjs
+```
+
+**65 of 65 checks pass.** Every check is tagged inline with its real
+provenance: `[REAL DB]` (a real Prisma write against the isolated test
+database), `[REAL NETWORK]` (a real HTTPS call to Paystack's test-mode
+API — `PAYSTACK_SECRET_KEY` is checked to start with `sk_test_` before the
+script will run at all, or `[REAL CRYPTO]` (real HMAC/AES/TOTP code, no DB
+or network). What this run actually proves, against the real code:
+
+- **First-admin bootstrap race (the exact scenario this stage was asked to
+  prove):** two concurrent `adminSetupAction` calls for two different
+  brand-new emails were run truly concurrently (`Promise.allSettled`).
+  Before this stage, `adminSetupAction` read
+  `existingAdminCount = await prisma.user.count(...)` as a plain,
+  unprotected read, then decided `adminRole` from it outside any lock —
+  a textbook TOCTOU race where both concurrent calls could read
+  `count === 0` before either's `INSERT` committed, producing **two**
+  `SUPER_ADMIN`s instead of one. Reproducing this once (first run of the
+  new test, logged before the fix below) confirmed the race was real, not
+  theoretical. **Fixed** by taking a Postgres advisory lock
+  (`pg_advisory_xact_lock(hashtext('admin_bootstrap'))`) inside the same
+  transaction that counts and creates, serializing concurrent bootstrap
+  attempts on this one, rare code path without adding any lock to the
+  normal, single-admin-at-a-time login/action flows. Re-run after the fix:
+  exactly one of the two concurrent admins is `SUPER_ADMIN`, every time.
+- **Role enforcement, for real:** `SUPPORT_ADMIN` calling the real
+  `forceReleaseAction` is rejected by the real `assertAdminCan`, and the
+  order's status is provably untouched; `FINANCE_ADMIN` calling the same
+  action on the same shape of order actually executes and credits the
+  seller's wallet exactly once; `SUPPORT_ADMIN` cannot call
+  `setAdminRoleAction` to escalate another admin.
+- **Dual approval, end to end, against the real `claimApprovalForExecution`:**
+  self-approval (the initiator approving their own request) is rejected
+  and the request stays `PENDING`; two different admins racing to approve
+  the same request concurrently (`Promise.all`) — exactly one wins, the
+  order is released exactly once, and exactly one `LedgerEntry` row exists
+  (no double payout from the loser); replaying the same `approvalId` after
+  it has already been `EXECUTED` is rejected, with no second ledger entry;
+  an approval whose `expiresAt` has passed is rejected, and
+  `expireStaleApprovals` correctly sweeps it to `EXPIRED`; a `REJECTED`
+  approval can never later be approved by anyone, by a different admin.
+- **Deactivated-admin approval:** an admin's session, captured right after
+  a real login, is rejected the instant a *different* admin suspends that
+  account — confirming `suspendUserAction`'s `sessionVersion: { increment: 1 }`
+  genuinely invalidates every existing session for that admin, not just
+  future logins.
+- **`markRefundPaidAction`'s fix (above), proven under real role
+  enforcement:** `SUPPORT_ADMIN` is rejected from marking a manual refund
+  paid; a large refund is correctly queued for dual approval rather than
+  executed immediately, even by an admin who otherwise has the permission.
+- **Financial integrity:** a full refund via the real `forceRefundAction`
+  snapshots `refundAmount`/`refundStatus` and leaves the seller's wallet
+  untouched; the real `resolveDisputeForSeller` (PoD protection) credits
+  the seller *only* the delivery fee, never the item price; two admins
+  concurrently debiting a wallet by more than its balance allows exactly
+  one debit through (the real atomic `gte` guard in
+  `performWalletAdjustment`), and the wallet never goes negative.
+- **Duplicate/invalid Paystack webhooks, against the real route handler:**
+  the exact same signed `charge.success` payload delivered twice (same
+  Paystack event id) funds the order exactly once and writes exactly one
+  `WebhookEvent` row on the second delivery too, not a duplicate; a
+  tampered signature is rejected with 401 before any database write; an
+  underpaid `charge.success` event is rejected with 500 and the order's
+  status is never changed — reconciliation-relevant discrepancies are
+  surfaced, never silently accepted.
+- **Paystack test-mode API, for real (network calls actually made,
+  `sk_test_` only):** `initializeTransaction` returns a genuine
+  `authorization_url`/`access_code`; `verifyTransaction` on that same
+  never-paid reference correctly reports a non-`"success"` status
+  (`"abandoned"`) rather than assuming success; `verifyTransaction` on a
+  reference Paystack has never seen throws, rather than returning
+  something a careless caller might mistake for success; `listBanks`
+  returns Paystack's real bank list with the synthetic test bank injected.
+
+**One more real bug found and fixed by this stage's testing** (not found
+by reading — found because the webhook-duplicate test above needed to
+construct a deliberately malformed signature header to prove the handler
+degrades safely, and it didn't): `verifyPaystackSignature` computed
+`Buffer.from(signature, "hex")` on the caller-supplied header and passed
+it straight to `crypto.timingSafeEqual` — which throws
+`ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH_MISMATCH` the moment the two buffers
+differ in length, rather than returning `false`. A non-hex or
+wrong-length `x-paystack-signature` header (trivial for anyone, not just
+Paystack, to send) therefore produced an uncaught exception inside the
+webhook route instead of a clean `401 Invalid signature` — a crash-on-
+malformed-input bug in a publicly reachable, unauthenticated endpoint.
+Fixed with an explicit length check before the constant-time compare
+(`src/lib/paystack.ts`); comparing the *attacker-supplied* value's length
+before the comparison leaks nothing about the secret, so this does not
+reintroduce a timing side-channel.
+
+**What this stage did NOT get to, honestly stated rather than implied as
+done:** duplicate/unknown-outcome testing of `requestWithdrawalOtpAction`/
+`confirmWithdrawalOtpAction`'s own internal `resolveUncertainTransfer`
+path (the function is not exported, so exercising it directly would
+require either exporting it for tests or mocking `verifyTransferStatus` —
+neither was done this stage); any real Paystack Transfer API call
+(`createTransferRecipient`/`initiateTransfer`) — deliberately not
+attempted, since Paystack's test-mode bank-code short-circuit in
+`resolveAccountNumber` does not extend to recipient creation/transfers,
+and manufacturing a safe, real test-mode transfer end-to-end was judged
+not worth the uncertainty for this stage; a live confirmation of the
+admin account's current MFA enrollment state (still blocked, as noted
+above, by this session's own tool-permission classifier on direct DB
+reads — unchanged since the last update to this document). All of the
+"What this does NOT prove" caveats for the local-Postgres setup, above,
+apply equally to every `[REAL DB]`-tagged check in this stage: none of it
+has been run against Supabase's actual pooled connection, Storage, or
+RLS-policy surface.
+
 ## Production environment-variable checklist
 
 Names and purpose only — **never paste actual secret values into this
