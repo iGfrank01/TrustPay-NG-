@@ -48,10 +48,19 @@ export function verifyPaystackSignature(
     .update(rawBody)
     .digest("hex");
 
-  return crypto.timingSafeEqual(
-    Buffer.from(expected, "hex"),
-    Buffer.from(signature, "hex")
-  );
+  const expectedBuf = Buffer.from(expected, "hex");
+  // A malformed header (non-hex characters, or hex of the wrong length —
+  // trivial for any caller to send) makes Buffer.from(signature, "hex")
+  // produce a buffer shorter/longer than expectedBuf. timingSafeEqual
+  // throws on a length mismatch rather than returning false, which would
+  // otherwise turn "reject this garbage with 401" into an uncaught
+  // exception in the webhook route. Check length first — comparing the
+  // ATTACKER-SUPPLIED value's length leaks nothing about the secret, so
+  // this is not a timing side-channel concern.
+  const signatureBuf = Buffer.from(signature, "hex");
+  if (signatureBuf.length !== expectedBuf.length) return false;
+
+  return crypto.timingSafeEqual(expectedBuf, signatureBuf);
 }
 
 export interface InitializeTransactionParams {
