@@ -571,9 +571,42 @@ existing initiator-cannot-approve check, exercised against this new
 action type); a different admin approving it with a real TOTP code
 executes it exactly once, crediting the seller only the delivery fee;
 and replaying the same already-`EXECUTED` approval is rejected with no
-second payout. All three test suites pass after the fix: 40/40
-(`mfa-security-tests.js`), 40/40 (`security-audit-tests.js`), 75/75
-(`e2e-shipped-code-tests.mjs`, up from 65). Verified with
+second payout.
+
+**Follow-up pass, same day:** a second, more exhaustive review asked for
+explicit coverage of every scenario in a longer checklist (unauthorized
+role, dispute already resolved, expired approval, rejected approval,
+and a true concurrent-approval race), each exercised against all three
+dispute-resolution action types rather than just `RESOLVE_DISPUTE_POD_
+PROTECTION`. Fourteen more real-code checks were added (section "B2c"):
+- `SUPPORT_ADMIN` (outside `RESOLVE_DISPUTE`'s permission set) calling
+  `resolveDisputeReleaseToSellerAction` directly is rejected by the real
+  `assertAdminCan`, with the order's status untouched.
+- Resolving a dispute a second time, after it has already gone to
+  `COMPLETED`, is rejected — not by a mock, but by the real atomic
+  `updateMany({where:{status:"DISPUTED"}})` guard already inside
+  `resolveDisputeReleaseToSeller` (`src/lib/flows.ts`) — and the seller's
+  wallet shows exactly one payout, not two.
+- An approval queued for `RESOLVE_DISPUTE_REFUND_BUYER` whose
+  `expiresAt` is forced into the past is rejected by
+  `claimApprovalForExecution`, the order is never refunded, and
+  `expireStaleApprovals` correctly sweeps it to `EXPIRED` — proving the
+  expiry path isn't special-cased per action type.
+- A different admin rejecting a pending dispute-resolution approval
+  makes it permanently unapprovable by anyone afterward, including a
+  `SUPER_ADMIN`.
+- Two different admins racing to approve the same
+  `RESOLVE_DISPUTE_REFUND_BUYER` request concurrently (`Promise.all`,
+  not sequential) results in exactly one success, the order reaching
+  `REFUNDED` exactly once, and `refundAmount` snapshotted exactly once
+  — the same real `claimApprovalForExecution` atomic claim that
+  protects `FORCE_RELEASE` protects this action type too, with no
+  separate, possibly weaker, code path.
+
+All three test suites pass after both passes: 40/40
+(`mfa-security-tests.js`), 40/40 (`security-audit-tests.js`), **89/89**
+(`e2e-shipped-code-tests.mjs`, up from 65 before this stage, 75 after
+the first pass, 89 after the follow-up). Verified with
 `npx tsc --noEmit`, `npx eslint src --max-warnings=0`, and `npm run
 build`. Committed locally; not pushed, not deployed, not applied to
 production's database.

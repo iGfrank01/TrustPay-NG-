@@ -715,6 +715,149 @@ await section(
   }
 );
 
+await section(
+  "B2c. Dispute-resolution dual-approval — remaining scenarios (unauthorized role, expired, rejected, concurrent race, already-resolved)",
+  async () => {
+    // --- unauthorized administrator role ---
+    const supportAdmin = await createAdmin({ role: "SUPPORT_ADMIN" }); // not in RESOLVE_DISPUTE's permission set
+    const unauthSeller = await createSeller();
+    const unauthTxn = await createTransaction(unauthSeller, { status: "DISPUTED", totalPaid: "11200.00" });
+    await prisma.dispute.create({
+      data: { transactionId: unauthTxn.id, reason: "Buyer unavailable", description: "test", evidenceUrls: [] },
+    });
+    const unauthResult = await loginAndCall(supportAdmin, () =>
+      adminActions.resolveDisputeReleaseToSellerAction(
+        {},
+        formData({ reference: unauthTxn.reference, adminNotes: "SUPPORT_ADMIN should be rejected" })
+      )
+    );
+    check("SUPPORT_ADMIN (lacks RESOLVE_DISPUTE) is rejected by the real assertAdminCan check", !!unauthResult.error, "REAL DB");
+    const unauthAfter = await prisma.escrowTransaction.findUniqueOrThrow({ where: { id: unauthTxn.id } });
+    check("…order status untouched by the rejected attempt", unauthAfter.status === "DISPUTED", "REAL DB");
+
+    // --- dispute already resolved (status no longer DISPUTED by the time of
+    //     a second attempt) — the real flows.ts guard, not a mock ---
+    const dupAdmin = await createAdmin({ role: "SUPER_ADMIN" });
+    const dupSeller = await createSeller();
+    const dupTxn = await createTransaction(dupSeller, { status: "DISPUTED", totalPaid: "11200.00" });
+    await prisma.dispute.create({
+      data: { transactionId: dupTxn.id, reason: "Buyer unavailable", description: "test", evidenceUrls: [] },
+    });
+    const firstResolve = await loginAndCall(dupAdmin, () =>
+      adminActions.resolveDisputeReleaseToSellerAction(
+        {},
+        formData({ reference: dupTxn.reference, adminNotes: "first resolution" })
+      )
+    );
+    check("first resolution of a genuinely DISPUTED order succeeds", firstResolve.success === true, "REAL DB");
+    const secondResolve = await loginAndCall(dupAdmin, () =>
+      adminActions.resolveDisputeReleaseToSellerAction(
+        {},
+        formData({ reference: dupTxn.reference, adminNotes: "second resolution — dispute already resolved" })
+      )
+    );
+    check(
+      "resolving an already-resolved (now COMPLETED) dispute again is rejected by the real atomic status guard in flows.ts",
+      !!secondResolve.error,
+      "REAL DB"
+    );
+    const dupSellerAfter = await prisma.user.findUniqueOrThrow({ where: { id: dupSeller.id } });
+    const expectedSinglePayout = Number(dupTxn.itemAmount) + Number(dupTxn.deliveryFee);
+    check(
+      "…seller was paid exactly once, not twice, by the rejected duplicate resolution",
+      Number(dupSellerAfter.walletBalance) === expectedSinglePayout,
+      "REAL DB"
+    );
+
+    // --- expired approval cannot be claimed/executed ---
+    const expInitiator = await createAdmin({ role: "FINANCE_ADMIN", mfa: true });
+    const expApprover = await createAdmin({ role: "FINANCE_ADMIN", mfa: true });
+    const expSeller = await createSeller();
+    const expTxn = await createTransaction(expSeller, { status: "DISPUTED", totalPaid: "600000.00" });
+    await prisma.dispute.create({
+      data: { transactionId: expTxn.id, reason: "Item wrong", description: "test", evidenceUrls: [] },
+    });
+    await loginAndCall(expInitiator, () =>
+      adminActions.resolveDisputeForBuyerAction({}, formData({ reference: expTxn.reference, adminNotes: "expiry test" }))
+    );
+    const expApproval = await prisma.financialApproval.findFirstOrThrow({
+      where: { targetId: expTxn.id, actionType: "RESOLVE_DISPUTE_REFUND_BUYER", status: "PENDING" },
+    });
+    await prisma.financialApproval.update({ where: { id: expApproval.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+    const expCode = totpCodeFor(expApprover._totpSecret, expApprover.email);
+    const expResult = await loginAndCall(expApprover, () =>
+      adminActions.approveFinancialApprovalAction({}, formData({ approvalId: expApproval.id, totpCode: expCode }))
+    );
+    check("an expired dispute-resolution approval is rejected by the real claimApprovalForExecution check", !!expResult.error, "REAL DB");
+    const stillDisputedExp = await prisma.escrowTransaction.findUniqueOrThrow({ where: { id: expTxn.id } });
+    check("…and the order was never refunded", stillDisputedExp.status === "DISPUTED", "REAL DB");
+    const sweptCount = await dualApproval.expireStaleApprovals(prisma);
+    check("expireStaleApprovals sweeps the expired dispute-resolution approval too", sweptCount >= 1, "REAL DB");
+
+    // --- rejected approval cannot later be approved ---
+    const rejInitiator = await createAdmin({ role: "FINANCE_ADMIN", mfa: true });
+    const rejecter = await createAdmin({ role: "FINANCE_ADMIN", mfa: true });
+    const rejApprover = await createAdmin({ role: "SUPER_ADMIN", mfa: true });
+    const rejSeller = await createSeller();
+    const rejTxn = await createTransaction(rejSeller, { status: "DISPUTED", totalPaid: "600000.00" });
+    await prisma.dispute.create({
+      data: { transactionId: rejTxn.id, reason: "Item wrong", description: "test", evidenceUrls: [] },
+    });
+    await loginAndCall(rejInitiator, () =>
+      adminActions.resolveDisputeForBuyerAction({}, formData({ reference: rejTxn.reference, adminNotes: "reject test" }))
+    );
+    const rejApproval = await prisma.financialApproval.findFirstOrThrow({
+      where: { targetId: rejTxn.id, actionType: "RESOLVE_DISPUTE_REFUND_BUYER", status: "PENDING" },
+    });
+    const rejection = await loginAndCall(rejecter, () =>
+      adminActions.rejectFinancialApprovalAction({}, formData({ approvalId: rejApproval.id, note: "Evidence doesn't support a refund" }))
+    );
+    check("a different admin can reject a pending dispute-resolution request", rejection.success === true, "REAL DB");
+    const rejCode = totpCodeFor(rejApprover._totpSecret, rejApprover.email);
+    const lateApprove = await loginAndCall(rejApprover, () =>
+      adminActions.approveFinancialApprovalAction({}, formData({ approvalId: rejApproval.id, totpCode: rejCode }))
+    );
+    check("a REJECTED dispute-resolution approval can no longer be approved by anyone", !!lateApprove.error, "REAL DB");
+    const stillDisputedRej = await prisma.escrowTransaction.findUniqueOrThrow({ where: { id: rejTxn.id } });
+    check("…order was never refunded", stillDisputedRej.status === "DISPUTED", "REAL DB");
+
+    // --- concurrent approval race — two different admins approve the same
+    //     dispute-resolution request at once ---
+    const raceInitiator = await createAdmin({ role: "FINANCE_ADMIN", mfa: true });
+    const raceApproverX = await createAdmin({ role: "FINANCE_ADMIN", mfa: true });
+    const raceApproverY = await createAdmin({ role: "SUPER_ADMIN", mfa: true });
+    const raceSeller = await createSeller();
+    const raceTxn = await createTransaction(raceSeller, { status: "DISPUTED", totalPaid: "750000.00" });
+    await prisma.dispute.create({
+      data: { transactionId: raceTxn.id, reason: "Item wrong", description: "test", evidenceUrls: [] },
+    });
+    await loginAndCall(raceInitiator, () =>
+      adminActions.resolveDisputeForBuyerAction({}, formData({ reference: raceTxn.reference, adminNotes: "race test" }))
+    );
+    const raceApproval = await prisma.financialApproval.findFirstOrThrow({
+      where: { targetId: raceTxn.id, actionType: "RESOLVE_DISPUTE_REFUND_BUYER", status: "PENDING" },
+    });
+    const raceCodeX = totpCodeFor(raceApproverX._totpSecret, raceApproverX.email);
+    const raceCodeY = totpCodeFor(raceApproverY._totpSecret, raceApproverY.email);
+    const [raceResultX, raceResultY] = await Promise.all([
+      loginAndCall(raceApproverX, () =>
+        adminActions.approveFinancialApprovalAction({}, formData({ approvalId: raceApproval.id, totpCode: raceCodeX }))
+      ),
+      loginAndCall(raceApproverY, () =>
+        adminActions.approveFinancialApprovalAction({}, formData({ approvalId: raceApproval.id, totpCode: raceCodeY }))
+      ),
+    ]);
+    const raceSuccesses = [raceResultX, raceResultY].filter((r) => r.success === true).length;
+    check(`exactly one of two concurrent approvers wins the claim on a dispute resolution (successes=${raceSuccesses})`, raceSuccesses === 1, "REAL DB");
+    const raceFinal = await prisma.escrowTransaction.findUniqueOrThrow({ where: { id: raceTxn.id } });
+    check("order was refunded exactly once (status REFUNDED, not double-processed)", raceFinal.status === "REFUNDED", "REAL DB");
+    const raceRefundRows = await prisma.escrowTransaction.count({
+      where: { id: raceTxn.id, refundAmount: raceTxn.totalPaid },
+    });
+    check("…refundAmount snapshotted exactly once to the full totalPaid", raceRefundRows === 1, "REAL DB");
+  }
+);
+
 await section("B3. Wallet debit/credit consistency under CONCURRENT debits exceeding balance", async () => {
   const admin = await createAdmin({ role: "SUPER_ADMIN" });
   const seller = await createSeller("10000.00");
