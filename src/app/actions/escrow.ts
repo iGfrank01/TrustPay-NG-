@@ -464,10 +464,13 @@ export async function markDispatchedAction(
   const videoFile = videoRaw instanceof File && videoRaw.size > 0 ? videoRaw : null;
 
   const DISPATCH_PROOF_REQUIRED_ERROR =
-    "Dispatch proof is required. Please upload at least one photo of the packaged item, rider, or courier waybill before marking as dispatched.";
+    "Dispatch proof is required. Please upload at least one photo of the packaged item, or a handover video, before marking as dispatched.";
 
   if (typeof reference !== "string") return { error: "Missing order reference" };
-  if (photoFiles.length === 0) {
+  // At least one photo OR a video unlocks dispatch — a seller who only
+  // recorded a handover video should never be stuck behind a photo
+  // requirement they didn't attach.
+  if (photoFiles.length === 0 && !videoFile) {
     return { error: DISPATCH_PROOF_REQUIRED_ERROR };
   }
   if (photoFiles.length > MAX_DISPATCH_PHOTOS) {
@@ -486,21 +489,22 @@ export async function markDispatchedAction(
   let dispatchProofUrls: string[];
   let dispatchVideoUrl: string | null = null;
   try {
-    dispatchProofUrls = await saveDispatchProofs(photoFiles, reference, transaction.id);
+    dispatchProofUrls =
+      photoFiles.length > 0 ? await saveDispatchProofs(photoFiles, reference, transaction.id) : [];
     if (videoFile) {
       dispatchVideoUrl = await saveDispatchProof(videoFile, reference, transaction.id);
     }
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Upload failed" };
   }
-  if (dispatchProofUrls.length === 0) {
+  if (dispatchProofUrls.length === 0 && !dispatchVideoUrl) {
     return { error: DISPATCH_PROOF_REQUIRED_ERROR };
   }
 
   try {
     await prisma.$transaction((tx) =>
       markDispatched(tx, transaction, {
-        dispatchProofUrl: dispatchProofUrls[0],
+        dispatchProofUrl: dispatchProofUrls[0] ?? null,
         dispatchProofUrls,
         dispatchVideoUrl,
       })

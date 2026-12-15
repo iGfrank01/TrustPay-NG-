@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useRef, useState } from "react";
 import {
   buyerAuthorizeReleaseAction,
   type AuthorizeReceiptState,
@@ -27,14 +27,34 @@ export function BuyerHandoverCard({
     buyerAuthorizeReleaseAction,
     initialState
   );
+  const [proofFile, setProofFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
+
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+  // The input actually submitted with the form, named "proof" — set from
+  // whichever of the two pickers below the buyer last used.
+  const proofInputRef = useRef<HTMLInputElement>(null);
+
+  function selectProof(file: File | null) {
+    setProofFile(file);
+    setPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return file ? URL.createObjectURL(file) : null;
+    });
+    if (proofInputRef.current) {
+      const dt = new DataTransfer();
+      if (file) dt.items.add(file);
+      proofInputRef.current.files = dt.files;
+    }
+  }
 
   return (
     <form action={formAction} className="space-y-3">
       <input type="hidden" name="reference" value={reference} />
 
-      <label className="block">
+      <div>
         <span className="text-xs font-medium text-slate-600">
           Photo of the item you received (required)
         </span>
@@ -43,33 +63,73 @@ export function BuyerHandoverCard({
           your evidence if you need to dispute later. A false, reused or
           screenshotted photo can lose a dispute, and is rejected automatically.
         </p>
+
+        {/* Hidden native pickers, triggered by the buttons below */}
         <input
+          ref={cameraInputRef}
           type="file"
-          name="proof"
           accept="image/*"
           capture="environment"
-          required
+          className="hidden"
           onChange={(e) => {
-            const file = e.target.files?.[0] ?? null;
-            setPreviewUrl(file ? URL.createObjectURL(file) : null);
+            selectProof(e.target.files?.[0] ?? null);
+            e.target.value = "";
           }}
-          className="mt-1 w-full text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-2 file:text-sm file:font-semibold file:text-slate-700 hover:file:bg-slate-200"
         />
-      </label>
+        <input
+          ref={galleryInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => {
+            selectProof(e.target.files?.[0] ?? null);
+            e.target.value = "";
+          }}
+        />
+        {/* The real, submitted "proof" field — synced via DataTransfer in selectProof() */}
+        <input ref={proofInputRef} type="file" name="proof" className="hidden" />
+
+        <div className="mt-1.5 flex gap-2">
+          <button
+            type="button"
+            onClick={() => cameraInputRef.current?.click()}
+            className="flex-1 rounded-lg bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200"
+          >
+            📷 Take Live Photo
+          </button>
+          <button
+            type="button"
+            onClick={() => galleryInputRef.current?.click()}
+            className="flex-1 rounded-lg bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200"
+          >
+            🖼️ Choose from Gallery
+          </button>
+        </div>
+      </div>
       {previewUrl && (
-        // eslint-disable-next-line @next/next/no-img-element -- transient client-side preview of a just-selected file
-        <img
-          src={previewUrl}
-          alt="Item received"
-          className="h-24 w-24 rounded-lg object-cover ring-1 ring-slate-200"
-        />
+        <div className="relative inline-block">
+          {/* eslint-disable-next-line @next/next/no-img-element -- transient client-side preview of a just-selected file */}
+          <img
+            src={previewUrl}
+            alt="Item received"
+            className="h-24 w-24 rounded-lg object-cover ring-1 ring-slate-200"
+          />
+          <button
+            type="button"
+            onClick={() => selectProof(null)}
+            aria-label="Remove photo"
+            className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-slate-900 text-xs leading-none text-white shadow"
+          >
+            ×
+          </button>
+        </div>
       )}
 
       {state.error && <p className="text-sm text-rose-600">{state.error}</p>}
 
       <button
         type="button"
-        disabled={!previewUrl}
+        disabled={!proofFile}
         onClick={() => setConfirming(true)}
         className="w-full rounded-lg bg-brand px-4 py-2.5 text-center text-sm font-semibold text-white hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-50"
       >

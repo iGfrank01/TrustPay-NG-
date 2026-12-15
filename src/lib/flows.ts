@@ -59,8 +59,9 @@ export async function markFunded(
 
 /** Flow C (part 1): seller ships -> DISPATCHED, proof attached. */
 export interface DispatchProof {
-  /** First photo — kept for code paths still reading the single legacy field. */
-  dispatchProofUrl: string;
+  /** First photo — kept for code paths still reading the single legacy field.
+   *  Null when the seller attached only a handover video and no photos. */
+  dispatchProofUrl: string | null;
   dispatchProofUrls: string[];
   dispatchVideoUrl: string | null;
 }
